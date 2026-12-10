@@ -1,0 +1,408 @@
+<script>
+/* ============================================================
+   SISTEMA PRF — 16ª SPRF/CE — lógica do navegador
+   Modelo do padrão Painel da Frota. Blocos marcados "padrão"
+   são iguais em todos os sistemas; o que é próprio de cada
+   sistema fica em "TELAS DO SISTEMA".
+   ============================================================ */
+
+/* ---------- Acessores defensivos (padrão) ---------- */
+function el(id) { const e = document.getElementById(id); if (!e) console.warn('Elemento ausente: #' + id); return e; }
+function htm(id, h) { const e = el(id); if (e) e.innerHTML = h; }
+function txt(id, t) { const e = el(id); if (e) e.textContent = t; }
+function cls(id, c, on) { const e = el(id); if (e) e.classList.toggle(c, !!on); }
+function val(id) { const e = el(id); return e ? e.value : ''; }
+function ouvir(id, ev, fn) { const e = el(id); if (e) e.addEventListener(ev, fn); }
+
+/** Chama uma função do servidor; trata sessão expirada e função ainda não implantada. */
+function servidor(nome, aoOk, aoErro) {
+  const run = google.script.run
+    .withSuccessHandler(r => { if (!sessaoExpirou(r)) aoOk(r); })
+    .withFailureHandler(e => { if (aoErro) aoErro(e); else toast('Erro: ' + (e && e.message ? e.message : e)); });
+  if (typeof run[nome] !== 'function') {
+    const aviso = 'A função "' + nome + '" ainda não está no servidor. Cole o Codigo.gs mais recente no editor e faça Implantar → Gerenciar implantações → Nova versão.';
+    toast(aviso);
+    if (aoErro) aoErro(new Error(aviso));
+    return null;
+  }
+  return run;
+}
+
+/* Erro de JavaScript vira aviso visível — sem isso a tela fica muda. */
+window.addEventListener('error', function (ev) {
+  if (/ResizeObserver loop/i.test(String(ev.message || ''))) { ev.stopImmediatePropagation && ev.stopImmediatePropagation(); return; }
+  const msg = (ev.message || 'erro') + (ev.filename ? ' — linha ' + ev.lineno : '');
+  let caixa = document.getElementById('aviso-erro');
+  if (!caixa) {
+    caixa = document.createElement('div');
+    caixa.id = 'aviso-erro';
+    caixa.style.cssText = 'position:fixed; left:10px; right:10px; bottom:10px; z-index:9999; background:#B23A2E; color:#fff; padding:10px 14px; border-radius:8px; font:13px/1.4 -apple-system,Segoe UI,Roboto,Arial,sans-serif; box-shadow:0 6px 20px rgba(0,0,0,.3)';
+    document.body.appendChild(caixa);
+  }
+  caixa.textContent = 'Falha no sistema: ' + msg;
+});
+
+/* ---------- Estado ---------- */
+const VERSAO_APP = '1.0.0';
+const CHAVE_TOKEN = 'patrimonio_prf_token';
+const ESTADO = {
+  token: null, usuario: null, admin: false,
+  aba: 'inicio',
+  dados: null,
+  busca: '', ordem: { col: null, dir: 1 }
+};
+
+/* ============================================================
+   COMPONENTES E FORMATAÇÃO (padrão)
+   ============================================================ */
+function fmtInt(n) { return (n === null || n === undefined || isNaN(n)) ? '—' : Math.round(n).toLocaleString('pt-BR'); }
+function fmtDec(n) { return (n === null || n === undefined || isNaN(n)) ? '—' : Number(n).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+function fmtMoeda(n) { return (n === null || n === undefined || isNaN(n)) ? '—' : Number(n).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }); }
+function numBR(v) { const t = String(v || '').replace(/^R\$\s*/, '').replace(/\./g, '').replace(',', '.').trim(); const n = parseFloat(t); return isNaN(n) ? null : n; }
+function esc(s) { return String(s === null || s === undefined ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+function escAttr(s) { return esc(s).replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
+function normTx(s) { return String(s || '').trim().toUpperCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/\s+/g, ' '); }
+function primeiroNome(n) { const p = String(n || '').trim().split(/\s+/); return p.length > 1 ? (p[0] + ' ' + p[p.length - 1]).replace(/\b\w/g, c => c.toUpperCase()).replace(/\B\w+/g, c => c.toLowerCase()) : p[0] || ''; }
+function debounce(fn, ms) { let t; return function () { clearTimeout(t); t = setTimeout(fn, ms); }; }
+function copiar(t) { (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => toast('Copiado'), () => toast('Não foi possível copiar')); }
+
+function kpi(rotulo, valor, sub, cor) {
+  return `<div class="kpi ${cor || ''} estatico"><div class="kpi-rotulo">${rotulo}</div><div class="kpi-valor">${valor}</div><div class="kpi-sub">${sub || ''}</div></div>`;
+}
+/** Fonte única por grupo de KPIs: reduz em degraus até o maior valor caber. */
+function ajustarKpis() {
+  document.querySelectorAll('.kpis').forEach(grupo => {
+    const valores = Array.from(grupo.querySelectorAll('.kpi-valor'));
+    if (!valores.length) return;
+    for (const t of [24, 21, 18, 16, 14, 12]) {
+      valores.forEach(v => { v.style.fontSize = t + 'px'; });
+      if (!valores.some(v => v.scrollWidth > v.clientWidth + 1)) break;
+    }
+  });
+}
+function secao(titulo, corpo, tag) {
+  return `<div class="secao"><div class="secao-cab"><h4>${titulo}</h4>${tag ? `<span class="tag">${tag}</span>` : ''}</div><div class="secao-corpo">${corpo}</div></div>`;
+}
+function grade(pares) {
+  return `<div class="grade-dados">${pares.filter(p => p[1] !== null && p[1] !== undefined && p[1] !== '').map(p =>
+    `<div class="dado ${p[3] ? 'largo' : ''}"><div class="k">${esc(p[0])}</div><div class="v ${p[2] || ''}">${esc(p[1])}</div></div>`).join('') || '<div class="nao">Sem informações</div>'}</div>`;
+}
+function cartao(titulo, corpo, sub, largo) {
+  return `<div class="cartao ${largo ? 'largo' : ''}"><div class="cartao-cab"><h3>${titulo}</h3>${sub ? `<small>${sub}</small>` : ''}</div>${corpo}</div>`;
+}
+/** Barras horizontais simples (sem biblioteca) — [{r: rótulo, v: valor}] */
+function barras(itens, fmt) {
+  fmt = fmt || fmtInt;
+  if (!itens.length) return '<div class="vazio">Sem dados</div>';
+  const max = Math.max(1, ...itens.map(i => i.v));
+  return itens.map(i => `<div style="display:grid; grid-template-columns: minmax(90px, 38%) 1fr auto; gap:8px; align-items:center; margin:5px 0; font-size:13px">
+      <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap" title="${escAttr(i.r)}">${esc(i.r)}</span>
+      <span style="background:#EEF2FA; border-radius:4px; height:12px; overflow:hidden"><span style="display:block; height:100%; width:${(i.v / max * 100).toFixed(1)}%; background:var(--azul)"></span></span>
+      <span style="font-family:var(--fonte-dados)">${fmt(i.v)}</span></div>`).join('');
+}
+
+let toastTimer = null;
+/** Aviso no rodapé; erros ficam mais tempo e podem ser copiados com um clique. */
+function toast(msg, demorado) {
+  const t = el('toast'); if (!t) return;
+  const texto = String(msg || '');
+  const erro = demorado || texto.length > 90 || /erro|falha|não foi possível|permiss/i.test(texto);
+  t.textContent = texto + (erro ? '  (clique para copiar)' : '');
+  t.classList.toggle('erro', !!erro);
+  t.classList.add('visivel');
+  t.onclick = () => { if (erro) copiar(texto); t.classList.remove('visivel'); };
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('visivel'), erro ? 15000 : 2400);
+}
+
+/** Exporta CSV (; e BOM para abrir certo no Excel). */
+function baixarCsv(nome, colunas, linhas) {
+  const escapar = v => { const t = String(v === null || v === undefined ? '' : v).replace(/"/g, '""'); return /[";\n]/.test(t) ? '"' + t + '"' : t; };
+  const csv = [colunas.join(';')].concat(linhas.map(l => l.map(escapar).join(';'))).join('\r\n');
+  const url = URL.createObjectURL(new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8;' }));
+  const a = document.createElement('a'); a.href = url; a.download = nome; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+  toast(linhas.length + ' linha(s) exportada(s).');
+}
+
+/** Entrega um PDF devolvido pelo servidor ({link} no Drive ou {base64, nome}). */
+function entregarPdf(r) {
+  if (r.link) { try { const j = window.open(r.link, '_blank'); if (j) j.opener = null; } catch (e) {} return; }
+  if (r.base64) {
+    const bytes = atob(r.base64), arr = new Uint8Array(bytes.length);
+    for (let i = 0; i < bytes.length; i++) arr[i] = bytes.charCodeAt(i);
+    const url = URL.createObjectURL(new Blob([arr], { type: 'application/pdf' }));
+    const a = document.createElement('a'); a.href = url; a.download = r.nome || 'documento.pdf'; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 120000);
+  }
+}
+
+/** Bibliotecas externas: sempre por aqui, com versão fixa e endereço reserva. */
+const LIBS = {
+  chartjs: ['https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js', 'https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js'],
+  jszip:   ['https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js', 'https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js'],
+  pdflib:  ['https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js', 'https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js']
+};
+const _libsCarregadas = {};
+function carregarLib(nome, globalNome) {
+  if (window[globalNome]) return Promise.resolve(window[globalNome]);
+  if (_libsCarregadas[nome]) return _libsCarregadas[nome];
+  const urls = LIBS[nome] || [];
+  _libsCarregadas[nome] = new Promise((ok, falha) => {
+    const tentar = i => {
+      if (i >= urls.length) { _libsCarregadas[nome] = null; falha(new Error('Não consegui carregar a biblioteca ' + nome + '.')); return; }
+      const sc = document.createElement('script'); sc.src = urls[i];
+      sc.onload = () => window[globalNome] ? ok(window[globalNome]) : tentar(i + 1);
+      sc.onerror = () => tentar(i + 1);
+      document.head.appendChild(sc);
+    };
+    tentar(0);
+  });
+  return _libsCarregadas[nome];
+}
+
+/* ============================================================
+   SESSÃO, LOGIN E CARGA (padrão)
+   ============================================================ */
+function guardar(k, v) { try { localStorage.setItem(k, v); } catch (e) { try { sessionStorage.setItem(k, v); } catch (e2) {} } }
+function lerGuardado(k) {
+  try { const v = localStorage.getItem(k); if (v !== null) return v; } catch (e) {}
+  try { return sessionStorage.getItem(k); } catch (e) { return null; }
+}
+function apagar(k) { try { localStorage.removeItem(k); sessionStorage.removeItem(k); } catch (e) {} }
+
+function mostrarTela(qual) {
+  cls('tela-login', 'oculto', qual !== 'login');
+  cls('tela-carregando', 'oculto', qual !== 'carregando');
+  cls('tela-app', 'oculto', qual !== 'app');
+  if (qual === 'login') { const e = el('login-email'); if (e) setTimeout(() => e.focus(), 50); }
+}
+
+function iniciarSessao() {
+  const t = lerGuardado(CHAVE_TOKEN);
+  if (t) { ESTADO.token = t; carregar(false); } else mostrarTela('login');
+}
+
+function entrar() {
+  const email = val('login-email').trim(), matricula = val('login-matricula').trim();
+  const btn = el('btn-entrar'), erro = el('login-erro');
+  if (erro) erro.classList.add('oculto');
+  if (!email || !matricula) { if (erro) { erro.textContent = 'Informe e-mail e matrícula.'; erro.classList.remove('oculto'); } return; }
+  if (btn) { btn.disabled = true; btn.textContent = 'Entrando…'; }
+  google.script.run
+    .withSuccessHandler(r => {
+      if (btn) { btn.disabled = false; btn.textContent = 'Entrar'; }
+      if (!r || !r.ok) { if (erro) { erro.textContent = (r && r.erro) || 'Não foi possível entrar.'; erro.classList.remove('oculto'); } return; }
+      ESTADO.token = r.token; guardar(CHAVE_TOKEN, r.token);
+      const m = el('login-matricula'); if (m) m.value = '';
+      carregar(false);
+    })
+    .withFailureHandler(e => {
+      if (btn) { btn.disabled = false; btn.textContent = 'Entrar'; }
+      if (erro) { erro.textContent = 'Sem conexão com o servidor: ' + (e && e.message ? e.message : e); erro.classList.remove('oculto'); }
+    })
+    .login(email, matricula);
+}
+
+function sair() {
+  const t = ESTADO.token;
+  apagar(CHAVE_TOKEN); ESTADO.token = null; ESTADO.dados = null; ESTADO.admin = false;
+  fecharFicha(); mostrarTela('login');
+  if (t) google.script.run.sair(t);
+}
+
+function sessaoExpirou(r) {
+  if (r && r.expirado) {
+    apagar(CHAVE_TOKEN); ESTADO.token = null; mostrarTela('login');
+    const e = el('login-erro'); if (e) { e.textContent = 'Sua sessão expirou. Entre novamente.'; e.classList.remove('oculto'); }
+    return true;
+  }
+  return false;
+}
+
+function carregar(forcar) {
+  mostrarTela('carregando');
+  cls('tela-carregando', 'erro', false); cls('btn-tentar', 'oculto', true); cls('btn-voltar-login', 'oculto', true);
+  txt('carregando-msg', 'Lendo os dados e preparando o sistema…');
+  google.script.run
+    .withSuccessHandler(dados => {
+      if (sessaoExpirou(dados)) return;
+      if (!dados || dados.erro) return falhaCarga(dados ? dados.erro : 'Resposta vazia do servidor.');
+      iniciar(dados);
+      if (forcar) toast('Dados relidos da planilha às ' + dados.meta.atualizadoEm);
+    })
+    .withFailureHandler(e => falhaCarga(e && e.message ? e.message : String(e)))
+    .carregarDados(ESTADO.token, !!forcar);
+}
+
+function falhaCarga(msg) {
+  cls('tela-carregando', 'erro', true);
+  txt('carregando-titulo', 'Não foi possível carregar');
+  txt('carregando-msg', msg);
+  cls('btn-tentar', 'oculto', false); cls('btn-voltar-login', 'oculto', false);
+}
+
+function iniciar(dados) {
+  ESTADO.dados = dados;
+  ESTADO.usuario = dados.usuario || {}; ESTADO.admin = !!ESTADO.usuario.admin;
+  txt('meta-usuario', (primeiroNome(ESTADO.usuario.nome) || ESTADO.usuario.email || '') + (ESTADO.usuario.lotacao ? ' • ' + ESTADO.usuario.lotacao : '') + (ESTADO.admin ? ' • administrador' : ''));
+  txt('meta-atualizado', 'Dados de ' + dados.meta.atualizadoEm + (dados.meta.doCache ? ' (cache)' : '') + ' • v' + VERSAO_APP);
+  document.querySelectorAll('.so-admin').forEach(e => e.classList.toggle('oculto', !ESTADO.admin));
+  mostrarTela('app');
+  mudarAba(ESTADO.aba);
+}
+
+/* ============================================================
+   NAVEGAÇÃO, TOPO E GAVETA (padrão)
+   ============================================================ */
+const ABAS = ['inicio', 'registros', 'log'];          // ← ids das <section id="aba-...">
+const ABAS_ADMIN = ['log'];
+
+function mudarAba(aba) {
+  if (ABAS_ADMIN.indexOf(aba) >= 0 && !ESTADO.admin) aba = ABAS[0];
+  ESTADO.aba = aba;
+  document.querySelectorAll('#abas .topo-aba').forEach(b => b.classList.toggle('ativa', b.dataset.aba === aba));
+  ABAS.forEach(a => cls('aba-' + a, 'oculto', a !== aba));
+  renderAba();
+}
+
+function renderAba() {
+  if (!ESTADO.dados) return;
+  if (ESTADO.aba === 'inicio') renderInicio();
+  else if (ESTADO.aba === 'registros') renderRegistros();
+  else if (ESTADO.aba === 'log') renderLog();
+  ajustarKpis();
+}
+
+/** Mantém --altura-topo igual à altura real do topo (duas camadas no celular). */
+function acompanharAlturaTopo() {
+  const topo = document.querySelector('.topo'); if (!topo) return;
+  let atual = 0, pedido = 0;
+  const aplicar = () => {
+    const h = Math.round(topo.getBoundingClientRect().height);
+    if (!h || h === atual) return;
+    atual = h; document.documentElement.style.setProperty('--altura-topo', h + 'px');
+  };
+  const agendar = () => { cancelAnimationFrame(pedido); pedido = requestAnimationFrame(aplicar); };
+  aplicar();
+  try { new ResizeObserver(agendar).observe(topo); } catch (e) { window.addEventListener('resize', agendar); }
+}
+
+function abrirGaveta(cabecalhoHtml, corpoHtml) {
+  htm('gaveta-cab', cabecalhoHtml + '<button class="gaveta-fechar" onclick="fecharFicha()">×</button>');
+  htm('gaveta-corpo', corpoHtml);
+  cls('gaveta-fundo', 'aberta', true); cls('gaveta', 'aberta', true);
+  const corpo = el('gaveta-corpo'); if (corpo) corpo.scrollTop = 0;
+  document.body.style.overflow = 'hidden';
+}
+function fecharFicha() { cls('gaveta-fundo', 'aberta', false); cls('gaveta', 'aberta', false); document.body.style.overflow = ''; }
+
+/* ============================================================
+   TELAS DO SISTEMA (← o que muda de um sistema para outro)
+   ============================================================ */
+function colunaChave() { const cs = (ESTADO.dados && ESTADO.dados.colunas) || []; return cs.indexOf('ID') >= 0 ? 'ID' : cs[0]; }
+
+function renderInicio() {
+  const regs = ESTADO.dados.registros || [], cols = ESTADO.dados.colunas || [];
+  htm('kpis', [
+    kpi('Registros', fmtInt(regs.length), 'na aba de dados'),
+    kpi('Colunas', fmtInt(cols.length), 'lidas pelo cabeçalho'),
+    kpi('Atualizado', esc(ESTADO.dados.meta.atualizadoEm), ESTADO.dados.meta.doCache ? 'do cache' : 'lido agora', 'ciano')
+  ].join(''));
+  // exemplo de cartão: contagem pela 2ª coluna
+  const col = cols[1];
+  let corpo = '<div class="vazio">Sem dados</div>';
+  if (col) {
+    const cont = {};
+    regs.forEach(r => { const k = r[col] || '(vazio)'; cont[k] = (cont[k] || 0) + 1; });
+    corpo = barras(Object.keys(cont).map(k => ({ r: k, v: cont[k] })).sort((a, b) => b.v - a.v).slice(0, 12));
+  }
+  htm('graficos', cartao('Por ' + esc(col || '—'), corpo, 'maiores grupos') +
+    cartao('Como usar este modelo', '<div class="cartao-dica" style="font-size:13px">Troque <b>carregarDados()</b> no Codigo.gs e as funções <b>render…</b> aqui para mostrar o conteúdo do sistema. Login, topo, abas, gaveta, toast, CSV e estilos já seguem o padrão.</div>'));
+}
+
+function registrosFiltrados() {
+  const regs = ESTADO.dados.registros || [], cols = ESTADO.dados.colunas || [];
+  const q = normTx(ESTADO.busca);
+  let lista = q ? regs.filter(r => { const t = normTx(cols.map(c => r[c]).join(' ')); return q.split(' ').every(p => t.indexOf(p) >= 0); }) : regs.slice();
+  const o = ESTADO.ordem;
+  if (o.col) {
+    const num = lista.every(r => r[o.col] === '' || numBR(r[o.col]) !== null);
+    lista.sort((a, b) => {
+      const x = num ? (numBR(a[o.col]) || 0) : normTx(a[o.col]), y = num ? (numBR(b[o.col]) || 0) : normTx(b[o.col]);
+      return (x < y ? -1 : x > y ? 1 : 0) * o.dir;
+    });
+  }
+  return lista;
+}
+
+function renderRegistros() {
+  const cols = ESTADO.dados.colunas || [], lista = registrosFiltrados(), chave = colunaChave();
+  const seta = c => ESTADO.ordem.col === c ? `<span class="ord">${ESTADO.ordem.dir > 0 ? '▲' : '▼'}</span>` : '';
+  htm('tabela-cab', '<tr>' + cols.map(c => `<th data-c="${escAttr(c)}" class="${ESTADO.ordem.col === c ? 'ordenada' : ''}">${esc(c)}${seta(c)}</th>`).join('') + '</tr>');
+  htm('tabela-corpo', lista.slice(0, 2000).map(r => `<tr class="linha" data-k="${escAttr(r[chave])}">` +
+    cols.map(c => `<td>${esc(r[c])}</td>`).join('') + '</tr>').join('') || `<tr><td colspan="${cols.length || 1}"><div class="vazio">Nenhum registro.</div></td></tr>`);
+  txt('tabela-resumo', fmtInt(lista.length) + ' de ' + fmtInt((ESTADO.dados.registros || []).length) + ' registro(s)' + (lista.length > 2000 ? ' — mostrando 2.000' : ''));
+  document.querySelectorAll('#tabela-cab th').forEach(th => th.onclick = () => {
+    const c = th.dataset.c;
+    ESTADO.ordem = ESTADO.ordem.col === c ? { col: c, dir: -ESTADO.ordem.dir } : { col: c, dir: 1 };
+    renderRegistros();
+  });
+  document.querySelectorAll('#tabela-corpo tr.linha').forEach(tr => tr.onclick = () => abrirFicha(tr.dataset.k));
+}
+
+function abrirFicha(chave) {
+  const cols = ESTADO.dados.colunas || [], ck = colunaChave();
+  const r = (ESTADO.dados.registros || []).find(x => String(x[ck]) === String(chave)); if (!r) return;
+  const corpo = secao('Dados', grade(cols.map(c => [c, r[c]]))) +
+    (ESTADO.admin ? secao('Anotar (administrador)', `<textarea id="nota-texto" class="entrada" rows="3" style="width:100%" placeholder="Texto da anotação"></textarea>
+      <div style="margin-top:8px"><button class="btn amarelo" id="btn-anotar">Gravar anotação</button></div>`) : '');
+  abrirGaveta(`<div class="titulo"><h2>${esc(r[ck] || 'Registro')}</h2><div class="sub">${esc(cols[1] ? r[cols[1]] : '')}</div></div>`, corpo);
+  ouvir('btn-anotar', 'click', () => {
+    const texto = val('nota-texto').trim(); if (!texto) { toast('Escreva a anotação.'); return; }
+    const b = el('btn-anotar'); b.disabled = true; b.textContent = 'Gravando…';
+    const run = servidor('exemploAnotar', res => {
+      b.disabled = false; b.textContent = 'Gravar anotação';
+      if (!res || !res.ok) { toast((res && res.erro) || 'Falha ao gravar.', true); return; }
+      r['Anotações'] = res.anotacoes; toast('Anotação gravada.'); abrirFicha(chave);
+    }, e => { b.disabled = false; b.textContent = 'Gravar anotação'; toast('Erro: ' + (e && e.message ? e.message : e), true); });
+    if (run) run.exemploAnotar(ESTADO.token, chave, texto);
+  });
+}
+
+function renderLog() {
+  htm('log-conteudo', '<div class="cartao largo"><div class="vazio">Lendo o registro de ações…</div></div>');
+  const run = servidor('obterLogAcoes', r => {
+    if (!r || !r.ok) { htm('log-conteudo', `<div class="cartao largo"><div class="vazio">${esc((r && r.erro) || 'Falha ao ler.')}</div></div>`); return; }
+    htm('log-conteudo', `<div class="tabela-wrap"><div class="tabela-rol"><table class="tabela"><thead><tr><th>Quando</th><th>Quem</th><th>Ação</th><th>Chave</th><th>Resultado</th><th>Detalhe</th></tr></thead><tbody>` +
+      (r.linhas.map(l => `<tr><td>${esc(l.quando)}</td><td>${esc(l.quem)}</td><td>${esc(l.acao)}</td><td>${esc(l.chave)}</td><td>${esc(l.resultado)}</td><td style="white-space:normal">${esc(l.detalhe)}</td></tr>`).join('') ||
+       '<tr><td colspan="6"><div class="vazio">Nenhuma ação registrada.</div></td></tr>') + '</tbody></table></div></div>');
+  });
+  if (run) run.obterLogAcoes(ESTADO.token, 200);
+}
+
+/* ============================================================
+   INICIALIZAÇÃO (padrão)
+   ============================================================ */
+function iniciarApp() {
+  acompanharAlturaTopo();
+  document.querySelectorAll('#abas .topo-aba').forEach(b => b.addEventListener('click', () => mudarAba(b.dataset.aba)));
+  ouvir('btn-atualizar', 'click', () => carregar(true));
+  ouvir('btn-sair', 'click', sair);
+  ouvir('btn-entrar', 'click', entrar);
+  ouvir('login-matricula', 'keydown', e => { if (e.key === 'Enter') entrar(); });
+  ouvir('login-email', 'keydown', e => { if (e.key === 'Enter') { const m = el('login-matricula'); if (m) m.focus(); } });
+  ouvir('btn-ver-matricula', 'click', () => { const m = el('login-matricula'), b = el('btn-ver-matricula'); if (!m) return; m.type = m.type === 'password' ? 'text' : 'password'; if (b) b.textContent = m.type === 'password' ? 'ver' : 'ocultar'; });
+  ouvir('busca', 'input', debounce(() => { ESTADO.busca = val('busca'); renderRegistros(); }, 200));
+  ouvir('btn-csv', 'click', () => {
+    const cols = ESTADO.dados.colunas || [];
+    baixarCsv('registros.csv', cols, registrosFiltrados().map(r => cols.map(c => r[c])));
+  });
+  ouvir('gaveta-fundo', 'click', fecharFicha);
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') fecharFicha(); });
+  window.addEventListener('resize', debounce(ajustarKpis, 150));
+  iniciarSessao();
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', iniciarApp);
+else iniciarApp();
+</script>

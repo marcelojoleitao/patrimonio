@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <title><?= titulo ?></title>
+  <?!= incluir('Estilos'); ?>
+</head>
+<body>
+
+<?!= incluir('Login'); ?>
+
+<!-- ===================== CARREGANDO ===================== -->
+<div id="tela-carregando" class="carregando">
+  <div class="caixa">
+    <div class="spinner"></div>
+    <h1 id="carregando-titulo">Acessando {{NOME_CURTO}}</h1>
+    <p id="carregando-msg">Lendo os dados e preparando o sistema…</p>
+    <button id="btn-tentar" class="btn amarelo oculto" onclick="carregar(true)">Tentar de novo</button>
+    <button id="btn-voltar-login" class="btn claro oculto" onclick="sair()">Voltar ao login</button>
+  </div>
+</div>
+
+<!-- ===================== APLICATIVO ===================== -->
+<div id="tela-app" class="oculto">
+
+<header class="topo">
+  <div class="topo-marca">
+    <div class="topo-brasao">PRF</div>
+    <div>
+      <div class="topo-titulo">{{NOME_CURTO}}</div>
+      <div class="topo-sub">{{SUBTITULO}}</div>
+    </div>
+  </div>
+
+  <!-- Abas: data-aba = id da <section id="aba-..."> ; so-admin = só administrador -->
+  <nav class="topo-abas" id="abas">
+    <button title="Início" class="topo-aba ativa" data-aba="inicio">📊 <span class="txt">Início</span></button>
+    <button title="Registros" class="topo-aba" data-aba="registros">📋 <span class="txt">Registros</span></button>
+    <button title="Registro de ações" class="topo-aba so-admin oculto" data-aba="log">🗂️ <span class="txt">Registro</span></button>
+  </nav>
+
+  <div class="topo-direita">
+    <div class="topo-meta">
+      <div id="meta-usuario"></div>
+      <div id="meta-atualizado"></div>
+    </div>
+    <button class="topo-btn icone" id="btn-atualizar" title="Reler a planilha agora">⟳</button>
+    <button class="topo-btn icone" id="btn-sair" title="Sair">⏻</button>
+  </div>
+</header>
+
+<div class="corpo sem-filtros" id="corpo">
+  <main class="principal">
+
+    <!-- INÍCIO: KPIs + cartões -->
+    <section id="aba-inicio">
+      <div class="kpis" id="kpis"></div>
+      <div class="grade" id="graficos"></div>
+    </section>
+
+    <!-- REGISTROS: tabela com busca, ordenação, CSV e ficha lateral -->
+    <section id="aba-registros" class="oculto">
+      <div class="tabela-wrap">
+        <div class="tabela-barra">
+          <input id="busca" type="search" class="entrada" placeholder="Buscar em todas as colunas…" autocomplete="off" style="max-width:340px">
+          <span class="resumo" id="tabela-resumo"></span>
+          <span class="espaco"></span>
+          <button class="btn claro" id="btn-csv">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v3h16v-3"/></svg>
+            Exportar CSV
+          </button>
+        </div>
+        <div class="tabela-rol">
+          <table class="tabela" id="tabela">
+            <thead id="tabela-cab"></thead>
+            <tbody id="tabela-corpo"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- REGISTRO DE AÇÕES (administrador) -->
+    <section id="aba-log" class="oculto">
+      <div id="log-conteudo"></div>
+    </section>
+
+  </main>
+</div>
+</div>
+
+<!-- ===================== GAVETA (ficha lateral) ===================== -->
+<div class="gaveta-fundo" id="gaveta-fundo"></div>
+<div class="gaveta" id="gaveta" role="dialog" aria-modal="true">
+  <div class="gaveta-cab" id="gaveta-cab"></div>
+  <div class="gaveta-corpo" id="gaveta-corpo"></div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+// O código do sistema é carregado logo após a página, por uma chamada ao servidor.
+// A página entregue pelo Apps Script tem teto de tamanho (~170 KB); embutido, o
+// script chegaria cortado.
+(function () {
+  var aviso = function (t) { var m = document.getElementById('carregando-msg'); if (m) m.textContent = t; };
+  var injetar = function (js) {
+    if (!js || js.length < 500) { aviso('Falha ao carregar o sistema (resposta vazia). Recarregue a página.'); return; }
+    var s = document.createElement('script'); s.textContent = js; document.body.appendChild(s);
+  };
+  if (!window.google || !google.script || !google.script.run) { aviso('Ambiente sem conexão com o servidor.'); return; }
+  google.script.run
+    .withSuccessHandler(injetar)
+    .withFailureHandler(function (e) { aviso('Falha ao carregar o sistema: ' + (e && e.message ? e.message : e)); })
+    .obterScriptsJs();
+})();
+</script>
+</body>
+</html>
