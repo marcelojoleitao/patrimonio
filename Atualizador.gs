@@ -56,7 +56,7 @@ const GITHUB = {
 
   // ID da implantação do Web App (Gerenciar implantações → copiar ID).
   // Vazio = atualiza o código e cria a versão, mas você aponta a implantação manualmente.
-  deploymentId: '',
+  deploymentId: 'AKfycbwxpZnJI7AdUeNHT5Ir3_3_Od83OlkxOlUBDs8MMZtBcctSVm8OEAOol-31WbM6yHxb',
 
   // Este arquivo se atualiza junto? 'Atualizador.gs' no repositório. Deixe true.
   incluirAtualizador: true
