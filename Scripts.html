@@ -46,10 +46,12 @@ window.addEventListener('error', function (ev) {
 
 
 /* ---------- Estado ---------- */
-const VERSAO_APP = '1.3.4';
+const VERSAO_APP = '1.3.5';
 const CHAVE_TOKEN = 'patrimonio_prf_token';
 const CHAVE_COLS = 'patrimonio_colunas';
 const CHAVE_FILTROS_OCULTOS = 'patrimonio_filtros_ocultos';
+const CHAVE_ARV_DESAT = 'patrimonio_arv_ocultar_desativar';
+const CHAVE_ARV_ZERO = 'patrimonio_arv_ocultar_sem_bens';
 const ESTADO = {
   token: null, usuario: null, admin: false,
   aba: 'painel', subEstrutura: 'arvore', subConfig: 'unidades',
@@ -898,9 +900,8 @@ const ETQ_DESATIVAR = '<span class="badge atualizar" title="O nome no SIPAC est�
 /** Botão de ocultar/reexibir na árvore (só admin): aparece nas marcadas DESATIVAR e nas já ocultas. */
 function botaoOcultar(t, k, x) {
   if (!ESTADO.admin) return '';
-  if (x.exibir === false) return ` <a href="#" class="arv-ocultar link-btn" data-t="${t}" data-k="${escAttr(k)}" data-exibir="1" title="Voltar a exibir no painel">reexibir</a>`;
-  if (!ehDesativar(x.nome)) return '';
-  return ` <a href="#" class="arv-ocultar link-btn" data-t="${t}" data-k="${escAttr(k)}" data-exibir="0" title="Ocultar do painel (grava em Configurações)" style="color:var(--vermelho)">ocultar</a>`;
+  if (x.exibir === false) return ` <a href="#" class="arv-ocultar link-btn" data-t="${t}" data-k="${escAttr(k)}" data-exibir="1" title="Voltar a exibir no painel (grava em Configurações)">reexibir</a>`;
+  return '';
 }
 
 /** Grava Exibir SIM/NÃO de uma unidade ou localidade, mantendo os demais ajustes já salvos. */
@@ -946,8 +947,33 @@ function renderEstrutura() {
   if (!ESTADO.raiz) { htm('estrutura-conteudo', cartao('Estrutura', '<div class="vazio">Importe a hierarquia de unidades na aba Atualizar.</div>', '', true)); return; }
   const T = totaisArvore();
   const mostra = x => ESTADO.mostrarOcultos || x.visivel;
+  // Botões da barra (só mudam a árvore): ocultar DESATIVAR e ocultar sem bens.
+  // Um item só some se nada abaixo dele precisar continuar aparecendo.
+  const ocD = lerGuardado(CHAVE_ARV_DESAT) === '1', ocZ = lerGuardado(CHAVE_ARV_ZERO) === '1';
+  const semLocDe = nome => ESTADO.bens.filter(b => b.unid === nome && !b.locCod && (ESTADO.mostrarOcultos || b.vis)).length;
+  const memL = new Map(), memU = new Map();
+  const ficaL = cod => {
+    if (memL.has(cod)) return memL.get(cod);
+    const l = ESTADO.L.get(cod); let r = false;
+    if (l && mostra(l)) {
+      const n = T.tL.get(cod) || 0;
+      const some = (ocZ && n === 0) || (ocD && ehDesativar(l.nome));
+      r = !some || l.filhos.some(ficaL);
+    }
+    memL.set(cod, r); return r;
+  };
+  const ficaU = nome => {
+    if (memU.has(nome)) return memU.get(nome);
+    const u = ESTADO.U.get(nome); let r = false;
+    if (u && mostra(u)) {
+      const n = T.tU.get(nome) || 0;
+      const some = nome !== ESTADO.raiz && ((ocZ && n === 0 && !semLocDe(nome)) || (ocD && ehDesativar(nome)));
+      r = !some || u.filhos.some(ficaU) || u.locs.some(ficaL);
+    }
+    memU.set(nome, r); return r;
+  };
   const htmlLoc = (cod, nivel) => {
-    const l = ESTADO.L.get(cod); if (!l || !mostra(l)) return '';
+    const l = ESTADO.L.get(cod); if (!l || !ficaL(cod)) return '';
     const n = T.tL.get(cod) || 0;
     const filhos = l.filhos.slice().sort().map(c => htmlLoc(c, nivel + 1)).join('');
     return `<div class="arv-loc" style="margin-left:${nivel * 16}px">
@@ -957,9 +983,9 @@ function renderEstrutura() {
       ${n ? `<a href="#" class="arv-link link-btn" data-t="l" data-k="${escAttr(cod)}">ver bens</a>` : ''}${botaoOcultar('l', cod, l)}</div>${filhos}`;
   };
   const htmlUnid = (nome, nivel) => {
-    const u = ESTADO.U.get(nome); if (!u || !mostra(u)) return '';
+    const u = ESTADO.U.get(nome); if (!u || !ficaU(nome)) return '';
     const n = T.tU.get(nome) || 0;
-    const semLoc = ESTADO.bens.filter(b => b.unid === nome && !b.locCod && (ESTADO.mostrarOcultos || b.vis)).length;
+    const semLoc = semLocDe(nome);
     const locs = u.locs.slice().sort((a, b) => (ESTADO.L.get(a).nome || a).localeCompare(ESTADO.L.get(b).nome || b, 'pt-BR')).map(c => htmlLoc(c, 1)).join('');
     const filhos = u.filhos.slice().sort((a, b) => (ESTADO.U.get(a).cod || 'zz' + a).localeCompare(ESTADO.U.get(b).cod || 'zz' + b)).map(f => htmlUnid(f, nivel + 1)).join('');
     return `<details class="arv-unid" ${nivel < 2 ? 'open' : ''} style="margin-left:${nivel ? 14 : 0}px">
@@ -971,14 +997,20 @@ function renderEstrutura() {
   };
   const soltas = Array.from(ESTADO.U.values()).filter(u => u.nome !== ESTADO.raiz && (!u.pai || !ESTADO.U.has(u.pai)));
   const nOcultas = Array.from(ESTADO.U.values()).filter(u => u.exibir === false).length + Array.from(ESTADO.L.values()).filter(l => l.exibir === false).length;
+  const arvoreHtml = htmlUnid(ESTADO.raiz, 0) + soltas.map(u => htmlUnid(u.nome, 0)).join('');
+  const nEscondidas = Array.from(ESTADO.U.values()).filter(u => mostra(u) && !ficaU(u.nome)).length + Array.from(ESTADO.L.values()).filter(l => mostra(l) && !ficaL(l.cod)).length;
+  const btnAlt = (id, liga, rotulo, dica) => `<button class="btn ${liga ? 'amarelo' : 'claro'}" id="${id}" title="${dica}">${liga ? '✓ ' : ''}${rotulo}</button>`;
   htm('estrutura-conteudo', `<div class="cartao largo">
       <div class="cartao-cab"><h3>Unidades › localidades › sublocalidades</h3><small>número = bens (inclui o que está abaixo) • clique num nome para ver os bens</small></div>
-      <div style="margin-bottom:8px"><button class="btn claro" id="arv-abrir">Abrir tudo</button> <button class="btn claro" id="arv-fechar">Fechar tudo</button>
+      <div style="margin-bottom:8px; display:flex; gap:6px; flex-wrap:wrap; align-items:center"><button class="btn claro" id="arv-abrir">Abrir tudo</button> <button class="btn claro" id="arv-fechar">Fechar tudo</button>
+        ${btnAlt('arv-desat', ocD, 'Ocultar DESATIVAR', 'Esconde da árvore o que está marcado DESATIVAR/INATIVO no SIPAC (mantém se houver algo ativo com bens dentro)')}
+        ${btnAlt('arv-zero', ocZ, 'Ocultar sem bens', 'Esconde da árvore unidades e localidades com 0 bens (mantém se houver algo com bens dentro)')}
+        ${(ocD || ocZ) && nEscondidas ? `<span class="cartao-dica">${fmtInt(nEscondidas)} item(ns) escondido(s) pelos botões.</span>` : ''}
         <span class="cartao-dica">${nOcultas ? `<b>${fmtInt(nOcultas)}</b> unidade(s)/localidade(s) oculta(s) — ` : ''}${ESTADO.mostrarOcultos
           ? 'mostrando também as ocultas (com a etiqueta "não exibida" e o botão <b>reexibir</b>). <a href="#" id="ocu-ver">esconder as ocultas</a>'
           : (nOcultas ? '<a href="#" id="ocu-ver">ver ocultas / reexibir</a>' : 'nenhuma oculta.')}</span></div>
       ${faixaOcultacao()}
-      <div class="arvore">${htmlUnid(ESTADO.raiz, 0)}${soltas.map(u => htmlUnid(u.nome, 0)).join('')}</div></div>
+      <div class="arvore">${arvoreHtml}</div></div>
     <style>.arvore summary{cursor:pointer;padding:5px 2px;font-size:13px}.arvore code{font-size:11px;background:#EEF2FA;border-radius:4px;padding:1px 5px;color:var(--azul)}
       .arv-n{font-family:var(--fonte-dados);font-size:12px;color:var(--tinta-suave);margin:0 6px}.arv-resp{font-size:11.5px;color:var(--tinta-suave)}
       .arv-loc{font-size:12.5px;padding:3px 0;border-bottom:1px dashed #EEF1F6}.arv-ico{color:var(--tinta-suave)}.arv-unid{border-left:2px solid #E1E6EF;padding-left:6px;margin:2px 0}
@@ -992,6 +1024,8 @@ function renderEstrutura() {
   ouvir('ocu-desfazer', 'click', () => { const o = ESTADO.ultimaOcultacao; if (o) alternarExibicao(o.t, o.k, !o.exibir); });
   ouvir('ocu-fechar', 'click', () => { ESTADO.ultimaOcultacao = null; const c = el('faixa-ocultacao'); if (c) c.remove(); });
   ouvir('ocu-ver', 'click', e => { e.preventDefault(); alternarMostrarOcultos(!ESTADO.mostrarOcultos); });
+  ouvir('arv-desat', 'click', () => { guardar(CHAVE_ARV_DESAT, ocD ? '0' : '1'); renderEstrutura(); });
+  ouvir('arv-zero', 'click', () => { guardar(CHAVE_ARV_ZERO, ocZ ? '0' : '1'); renderEstrutura(); });
   ouvir('arv-abrir', 'click', () => document.querySelectorAll('.arvore details').forEach(d => d.open = true));
   ouvir('arv-fechar', 'click', () => document.querySelectorAll('.arvore details').forEach(d => d.open = false));
 }
