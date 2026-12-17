@@ -19,7 +19,7 @@
  */
 
 /** Versão deste arquivo — o versionar.sh mantém igual à da interface. */
-const CODIGO_VERSAO = '1.3.2';
+const CODIGO_VERSAO = '1.3.3';
 
 const _PROPS_ = PropertiesService.getScriptProperties();
 
@@ -262,6 +262,7 @@ function definirSenha(codigo, senha) {
     _gravarUsuario_(U, u, { 'Senha': _hashSenha_(String(senha), sal), 'Sal': sal, 'Situação': 'Ativo', 'Link (hash)': '', 'Link Tipo': '', 'Link Expira': '', 'Tentativas': 0, 'Travado Até': '', 'Último Acesso': _agoraTxt_() });
     _revogarSessoes_(u.email);
     _logAcao_(U.ss, u.email, tipo === 'convite' ? 'Cadastro concluído' : 'Senha redefinida', u.email, 'OK', '');
+    if (CONFIG.ENVIAR_EMAIL) { try { _enviarEmailAcesso_(u, tipo); } catch (e) { Logger.log('E-mail de confirmação não enviado: ' + e); } }
     u.senha = 'x';
     return _abrirSessao_(u);
   } catch (e) { return { ok: false, erro: String(e.message || e) }; }
@@ -422,6 +423,23 @@ function _usuarioPorLink_(U, codigo) {
   return U.lista.find(u => u.linkHash && u.linkHash === h) || null;
 }
 
+/** Confirmação depois de criar/trocar a senha: leva o endereço de acesso ao sistema. */
+function _enviarEmailAcesso_(u, tipo) {
+  const convite = tipo === 'convite';
+  const assunto = (convite ? 'Cadastro concluído — ' : 'Senha alterada — ') + CONFIG.TITULO;
+  const html = '<div style="font-family:Arial,sans-serif;font-size:14px;color:#14213A;max-width:560px">' +
+    '<div style="background:#0B2C5C;color:#fff;padding:14px 18px;border-radius:8px 8px 0 0;font-weight:bold">' + _esc_(CONFIG.TITULO) + '</div>' +
+    '<div style="border:1px solid #D9DFEA;border-top:0;padding:18px;border-radius:0 0 8px 8px">' +
+    '<p>Olá, ' + _esc_(String(u.nome || '').split(' ')[0] || '') + '.</p>' +
+    '<p>' + (convite ? 'Seu cadastro no sistema <b>' + _esc_(CONFIG.NOME_CURTO) + '</b> foi concluído.' : 'Sua senha do sistema <b>' + _esc_(CONFIG.NOME_CURTO) + '</b> foi alterada.') +
+    ' Para acessar, use o endereço abaixo (salve nos favoritos) e entre com o seu e-mail <b>' + _esc_(u.email) + '</b> e a senha que você criou.</p>' +
+    '<p style="margin:22px 0"><a href="' + CONFIG.URL_APP + '" style="background:#F2B705;color:#14213A;text-decoration:none;font-weight:bold;padding:11px 20px;border-radius:8px">Acessar o sistema</a></p>' +
+    '<p style="font-size:12px;color:#5A6883">Endereço: ' + CONFIG.URL_APP + '<br>Esqueceu a senha? Use "Esqueci minha senha" na tela de login.' +
+    (convite ? '' : '<br>Se não foi você que trocou a senha, avise o administrador do sistema imediatamente.') + '</p>' +
+    '</div></div>';
+  GmailApp.sendEmail(u.email, assunto, 'Acesse o sistema em: ' + CONFIG.URL_APP, { htmlBody: html, name: CONFIG.TITULO });
+}
+
 /** Link + mensagem pronta para o administrador repassar (Gmail/WhatsApp). */
 function _textoLink_(u, codigo, tipo) {
   const url = CONFIG.URL_APP + '?' + (tipo === 'convite' ? 'convite' : 'redefinir') + '=' + codigo;
@@ -432,7 +450,8 @@ function _textoLink_(u, codigo, tipo) {
   const texto = 'Olá, ' + nome + '.\n\n' +
     (convite ? 'Você recebeu acesso ao sistema ' + CONFIG.NOME_CURTO + ' (' + CONFIG.SUBTITULO + '). Para concluir o cadastro, abra o link abaixo e crie a sua senha:'
              : 'Segue o link para criar uma nova senha no sistema ' + CONFIG.NOME_CURTO + ':') +
-    '\n\n' + url + '\n\nO link vale por ' + (convite ? CONFIG.CONVITE_HORAS + ' horas' : CONFIG.CONVITE_HORAS + ' horas') + ' e só pode ser usado uma vez. Abra no navegador com a sua conta @prf.gov.br. Não repasse este link.';
+    '\n\n' + url + '\n\nO link vale por ' + CONFIG.CONVITE_HORAS + ' horas e só pode ser usado uma vez. Abra no navegador com a sua conta @prf.gov.br. Não repasse este link.' +
+    '\n\nDepois de criar a senha, para os próximos acessos use (salve nos favoritos):\n' + CONFIG.URL_APP;
   return { url: url, assunto: assunto, texto: texto, validade: validade };
 }
 
@@ -449,6 +468,8 @@ function _enviarEmailLink_(u, codigo, tipo) {
              : '<p>Recebemos um pedido para criar uma nova senha no sistema <b>' + _esc_(CONFIG.NOME_CURTO) + '</b>. Se não foi você, ignore este e-mail: sua senha atual continua valendo.</p>') +
     '<p style="margin:22px 0"><a href="' + url + '" style="background:#F2B705;color:#14213A;text-decoration:none;font-weight:bold;padding:11px 20px;border-radius:8px">' + (convite ? 'Criar minha senha' : 'Criar nova senha') + '</a></p>' +
     '<p style="font-size:12px;color:#5A6883">O link vale por ' + validade + ' e só pode ser usado uma vez. Entre com a sua conta @prf.gov.br no navegador. Não encaminhe este e-mail.</p>' +
+    '<p style="font-size:13px;border-top:1px solid #D9DFEA;padding-top:12px;margin-top:16px">Depois de criar a senha, para os próximos acessos use este endereço (salve nos favoritos):<br>' +
+    '<a href="' + CONFIG.URL_APP + '">' + _esc_(CONFIG.TITULO) + '</a></p>' +
     '</div></div>';
   // GmailApp (não MailApp): sai pela caixa do Gmail de quem implantou e passa no DMARC do prf.gov.br.
   GmailApp.sendEmail(u.email, assunto, (convite ? 'Crie sua senha de acesso: ' : 'Crie uma nova senha: ') + url + ' (válido por ' + validade + ')',

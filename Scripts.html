@@ -46,7 +46,7 @@ window.addEventListener('error', function (ev) {
 
 
 /* ---------- Estado ---------- */
-const VERSAO_APP = '1.3.2';
+const VERSAO_APP = '1.3.3';
 const CHAVE_TOKEN = 'patrimonio_prf_token';
 const CHAVE_COLS = 'patrimonio_colunas';
 const CHAVE_FILTROS_OCULTOS = 'patrimonio_filtros_ocultos';
@@ -258,6 +258,7 @@ function criarSenha() {
       ESTADO.linkCodigo = null; limparUrl(); modoLogin('entrar');
       ESTADO.token = r.token; guardar(CHAVE_TOKEN, r.token);
       carregar(false);
+      setTimeout(() => toast('Senha criada. Salve este endereço nos favoritos — ele também foi enviado para o seu e-mail.'), 4000);
     })
     .withFailureHandler(e => { if (btn) { btn.disabled = false; btn.textContent = 'Criar senha e entrar'; } msgLogin('Sem conexão com o servidor: ' + (e && e.message ? e.message : e)); })
     .definirSenha(ESTADO.linkCodigo, s1);
