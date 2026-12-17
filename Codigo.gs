@@ -169,7 +169,7 @@ function _arquivoHtml_(nome) {
       Logger.log('HTML ' + nome + ' não encontrado no GitHub; usando arquivo local.');
     } catch (e) { Logger.log('GitHub indisponível para ' + nome + ' (' + e + '); usando arquivo local.'); }
   }
-  return HtmlService.createHtmlOutputFromFile(nome).getContent();
+  return HtmlService.createTemplateFromFile(nome).getRawContent();   // conteúdo bruto (getContent() devolve escapado)
 }
 
 /** Diz o que está sendo servido em cada arquivo — rode no editor. */
