@@ -19,7 +19,7 @@
  */
 
 /** Versão deste arquivo — o versionar.sh mantém igual à da interface. */
-const CODIGO_VERSAO = '1.4.0';
+const CODIGO_VERSAO = '1.4.1';
 
 const _PROPS_ = PropertiesService.getScriptProperties();
 
@@ -96,6 +96,7 @@ const COLS_USU = ['E-mail', 'Nome', 'Lotação', 'Perfil', 'Situação', 'Senha'
   'Convidado Em', 'Convidado Por', 'Último Acesso', 'Tentativas', 'Travado Até',
   'Autenticador', 'Autenticador Ativo', 'Autenticador Último Passo'];   // colunas novas só no fim
 const PERFIS = ['Operador', 'Administrador'];
+const COLS_LOG = ['Data/Hora', 'Usuário', 'Ação', 'Chave', 'Resultado', 'Detalhe', 'Conta Google'];
 
 /** Grupos de material (4 primeiros dígitos do Código Material) — tirados do Inventário do SIPAC. */
 const GRUPOS_PADRAO = [
@@ -174,7 +175,7 @@ function _arquivoHtml_(nome) {
 
 /** Diz o que está sendo servido em cada arquivo — rode no editor. */
 function diagnosticarHtml() {
-  _soDono_();
+  _soDono_('diagnosticarHtml');
   const origem = PropertiesService.getScriptProperties().getProperty('HTML_ORIGEM') || HTML_ORIGEM_PADRAO;
   const token = PropertiesService.getScriptProperties().getProperty('GITHUB_TOKEN') || '';
   Logger.log('Repositório: ' + GITHUB.repo + ' | origem: ' + origem + ' | token: ' + (token ? 'presente' : 'AUSENTE (só funciona com repositório público)'));
@@ -198,7 +199,8 @@ function login(email, senha) {
   if (!email || !senha) return { ok: false, erro: 'Informe e-mail e senha.' };
   let lock, U;
   try {
-    const conta = _conferirConta_(email); if (conta.erro) return { ok: false, erro: conta.erro };
+    const conta = _conferirConta_(email);
+    if (conta.erro) { _registrar_(email, 'Login recusado', email, 'NEGADO', 'conta Google diferente do e-mail digitado'); return { ok: false, erro: conta.erro }; }
     lock = _travar_();
     U = _usuarios_(); const u = U.porEmail[email];
     const negar = { ok: false, erro: 'E-mail ou senha incorretos.' };
@@ -264,7 +266,8 @@ function confirmarCodigo(pendente, codigo) {
     const bruto = cache.get(chave);
     if (!bruto) return { ok: false, erro: 'Essa etapa expirou. Entre de novo com e-mail e senha.', recomecar: true };
     const pend = JSON.parse(bruto);
-    const conta = _conferirConta_(pend.email); if (conta.erro) return { ok: false, erro: conta.erro, recomecar: true };
+    const conta = _conferirConta_(pend.email);
+    if (conta.erro) { _registrar_(pend.email, 'Login recusado', pend.email, 'NEGADO', 'código enviado de outra conta Google'); return { ok: false, erro: conta.erro, recomecar: true }; }
     lock = _travar_();
     const U = _usuarios_(), u = U.porEmail[pend.email];
     if (!u) { cache.remove(chave); return { ok: false, erro: 'Usuário não encontrado.', recomecar: true }; }
@@ -290,7 +293,11 @@ function confirmarCodigo(pendente, codigo) {
 }
 
 function sair(token) {
-  if (token) CacheService.getScriptCache().remove('sessao_' + token);
+  if (token) {
+    const cache = CacheService.getScriptCache(), s = cache.get('sessao_' + token);
+    if (s) { try { _registrar_(JSON.parse(s).email, 'Saiu', '', 'OK', 'botão sair'); } catch (e) {} }
+    cache.remove('sessao_' + token);
+  }
   return { ok: true };
 }
 
@@ -314,7 +321,10 @@ function _sessao_(token) {
   const rev = cache.get('revogado_' + sessao.email);
   if (rev && Number(rev) >= sessao.criadoEm) { cache.remove('sessao_' + token); return null; }
   // O token só vale na conta Google em que o login foi feito (token copiado para outra conta não serve).
-  if (CONFIG.EXIGIR_CONTA && _contaGoogle_() !== sessao.email) return null;
+  if (CONFIG.EXIGIR_CONTA && _contaGoogle_() !== sessao.email) {
+    _registrar_(sessao.email, 'Sessão recusada', '', 'NEGADO', 'token de ' + sessao.email + ' usado em outra conta Google');
+    return null;
+  }
   cache.put('sessao_' + token, s, CONFIG.SESSAO_SEG);   // renova a validade (2 h sem uso)
   return sessao;
 }
@@ -336,10 +346,14 @@ function _conferirConta_(email) {
 }
 
 /** Funções de manutenção: só a conta dona do projeto, rodando pelo editor (o navegador não consegue chamar). */
-function _soDono_() {
+function _soDono_(funcao) {
   const dono = _limparEmail_(Session.getEffectiveUser().getEmail());
   const ativo = _contaGoogle_();
-  if (!ativo || ativo !== dono) throw new Error('Função de manutenção: rode no editor do Apps Script com a conta dona do projeto.');
+  if (!ativo || ativo !== dono) {
+    _registrar_(ativo || '(desconhecido)', 'Manutenção negada', funcao || '', 'NEGADO', 'função de manutenção chamada fora do editor');
+    throw new Error('Função de manutenção: rode no editor do Apps Script com a conta dona do projeto.');
+  }
+  _registrar_(ativo, 'Manutenção (editor)', funcao || '', 'OK', '');
 }
 
 /** Registro feito pelo navegador (exportação e relatório). */
@@ -408,9 +422,10 @@ function _verificaTotp_(seg, codigo, ultimoPasso) {
 function validarLink(codigo) {
   try {
     const U = _usuarios_(), u = _usuarioPorLink_(U, codigo);
-    if (!u) return { ok: false, erro: 'Link inválido ou já usado. Peça um novo ao administrador ou use "Esqueci minha senha".' };
-    const conta = _conferirConta_(u.email); if (conta.erro) return { ok: false, erro: 'Este link é de ' + u.email + '. ' + conta.erro };
-    if (Number(u.linkExpira) < Date.now()) return { ok: false, erro: 'Este link expirou. ' + (u.linkTipo === 'convite' ? 'Peça ao administrador para reenviar o convite.' : 'Peça outro em "Esqueci minha senha".') };
+    if (!u) { _logAcao_(U.ss, '', 'Link recusado', '', 'NEGADO', 'link inválido ou já usado'); return { ok: false, erro: 'Link inválido ou já usado. Peça um novo ao administrador ou use "Esqueci minha senha".' }; }
+    const conta = _conferirConta_(u.email); if (conta.erro) { _logAcao_(U.ss, u.email, 'Link recusado', u.email, 'NEGADO', 'aberto em outra conta Google'); return { ok: false, erro: 'Este link é de ' + u.email + '. ' + conta.erro }; }
+    if (Number(u.linkExpira) < Date.now()) { _logAcao_(U.ss, u.email, 'Link recusado', u.email, 'NEGADO', 'link vencido (' + u.linkTipo + ')'); return { ok: false, erro: 'Este link expirou. ' + (u.linkTipo === 'convite' ? 'Peça ao administrador para reenviar o convite.' : 'Peça outro em "Esqueci minha senha".') }; }
+    _logAcao_(U.ss, u.email, 'Abriu link', u.email, 'OK', u.linkTipo === 'convite' ? 'link de convite' : 'link de nova senha');
     return { ok: true, email: u.email, nome: u.nome, tipo: u.linkTipo };
   } catch (e) { return { ok: false, erro: String(e.message || e) }; }
 }
@@ -425,7 +440,8 @@ function definirSenha(codigo, senha) {
     if (!u) return { ok: false, erro: 'Link inválido ou já usado.' };
     if (Number(u.linkExpira) < Date.now()) return { ok: false, erro: 'Este link expirou.' };
     if (u.situacao === 'Bloqueado') return { ok: false, erro: 'Acesso bloqueado. Fale com o administrador.' };
-    const conta = _conferirConta_(u.email); if (conta.erro) return { ok: false, erro: conta.erro };
+    const conta = _conferirConta_(u.email);
+    if (conta.erro) { _logAcao_(U.ss, u.email, 'Link recusado', u.email, 'NEGADO', 'senha criada em outra conta Google'); return { ok: false, erro: conta.erro }; }
     const sal = Utilities.getUuid();
     const tipo = u.linkTipo;
     _gravarUsuario_(U, u, { 'Senha': _hashSenha_(String(senha), sal), 'Sal': sal, 'Situação': 'Ativo', 'Link (hash)': '', 'Link Tipo': '', 'Link Expira': '', 'Tentativas': 0, 'Travado Até': '', 'Último Acesso': _agoraTxt_() });
@@ -440,22 +456,22 @@ function definirSenha(codigo, senha) {
 
 /** "Esqueci minha senha": responde sempre igual (não revela quem tem cadastro). */
 function esqueciSenha(email) {
-  if (!CONFIG.ENVIAR_EMAIL) return { ok: true, msg: 'Peça um novo link ao administrador do sistema (NULOG-CE). Ele gera o link e envia para você pelo Gmail ou WhatsApp.' };
+  if (!CONFIG.ENVIAR_EMAIL) { _registrar_(_limparEmail_(email), 'Pediu nova senha', _limparEmail_(email), 'SEM ENVIO', 'envio de e-mail desligado'); return { ok: true, msg: 'Peça um novo link ao administrador do sistema (NULOG-CE). Ele gera o link e envia para você pelo Gmail ou WhatsApp.' }; }
   const resposta = { ok: true, msg: 'Se este e-mail tiver acesso ao sistema, você vai receber um link para criar uma nova senha (válido por ' + CONFIG.REDEFINIR_MIN + ' min). Confira também o spam.' };
   email = _limparEmail_(email);
   if (!email || email.indexOf('@') < 1) return { ok: false, erro: 'Informe o seu e-mail funcional.' };
   const cache = CacheService.getScriptCache();
-  if (cache.get('esqueci_' + email)) return resposta;          // um pedido a cada 5 min por e-mail
+  if (cache.get('esqueci_' + email)) { _registrar_(email, 'Pediu nova senha', email, 'LIMITE', 'pedido repetido em menos de 5 min — ignorado'); return resposta; }   // um pedido a cada 5 min por e-mail
   cache.put('esqueci_' + email, '1', 300);
   let lock;
   try {
     lock = _travar_();
     const U = _usuarios_(), u = U.porEmail[email];
-    if (!u || u.situacao !== 'Ativo') return resposta;
+    if (!u || u.situacao !== 'Ativo') { _logAcao_(U.ss, email, 'Pediu nova senha', email, 'NEGADO', u ? 'cadastro ' + u.situacao.toLowerCase() : 'e-mail sem cadastro'); return resposta; }
     const codigo = _novoLink_(U, u, 'redefinir', CONFIG.REDEFINIR_MIN * 60000);
     _enviarEmailLink_(u, codigo, 'redefinir');
-    _logAcao_(U.ss, email, 'Pediu nova senha', email, 'OK', 'link enviado');
-  } catch (e) { Logger.log('esqueciSenha: ' + e); }
+    _logAcao_(U.ss, email, 'Pediu nova senha', email, 'OK', 'link enviado por e-mail');
+  } catch (e) { Logger.log('esqueciSenha: ' + e); _registrar_(email, 'Pediu nova senha', email, 'ERRO', String(e.message || e)); }
   finally { if (lock) lock.releaseLock(); }
   return resposta;
 }
@@ -491,7 +507,7 @@ function convidarUsuario(token, email, perfil) {
     const codigo = _novoLink_(U, u, tipo, CONFIG.CONVITE_HORAS * 3600000);
     let enviado = false, falhaEnvio = '';
     if (CONFIG.ENVIAR_EMAIL) { try { _enviarEmailLink_(u, codigo, tipo); enviado = true; } catch (e) { falhaEnvio = String(e.message || e); } }
-    _logAcao_(U.ss, p.sessao.email, tipo === 'convite' ? 'Convite gerado' : 'Link de nova senha gerado', email, 'OK', perfil + (enviado ? ' • e-mail enviado' : ' • link entregue ao administrador'));
+    _logAcao_(U.ss, p.sessao.email, tipo === 'convite' ? 'Convite gerado' : 'Link de nova senha gerado', email, 'OK', perfil + (enviado ? ' • e-mail enviado' : ' • link entregue ao administrador') + (falhaEnvio ? ' • falha no e-mail: ' + falhaEnvio : ''));
     const txt = _textoLink_(u, codigo, tipo);
     return { ok: true, email: email, nome: sgp.nome, tipo: tipo, enviado: enviado, falhaEnvio: falhaEnvio, link: txt.url, assunto: txt.assunto, texto: txt.texto,
       msg: (enviado ? 'E-mail enviado para ' : 'Link gerado para ') + sgp.nome + '.' };
@@ -528,7 +544,7 @@ function alterarUsuario(token, email, acao, valor) {
 
 /** Rode no editor UMA vez: autoriza o envio de e-mail e manda ao administrador principal o link para criar a senha dele. */
 function convidarAdministrador() {
-  _soDono_();
+  _soDono_('convidarAdministrador');
   const email = CONFIG.ADMINS[0];
   const sgp = _lerUsuarios_().find(x => x.email === email) || { nome: 'Administrador', lotacao: '' };
   const U = _usuarios_();
@@ -544,7 +560,7 @@ function convidarAdministrador() {
 /** EMERGÊNCIA (editor): o administrador principal perdeu o celular — apaga o autenticador dele.
  *  No próximo login ele cadastra de novo pelo QR code (depois da senha). */
 function resetarAutenticadorAdministrador() {
-  _soDono_();
+  _soDono_('resetarAutenticadorAdministrador');
   const U = _usuarios_(), u = U.porEmail[CONFIG.ADMINS[0]];
   if (!u) { Logger.log('Administrador sem cadastro na aba Usuarios.'); return; }
   _gravarUsuario_(U, u, { 'Autenticador': '', 'Autenticador Ativo': '', 'Autenticador Último Passo': '', 'Tentativas': 0, 'Travado Até': '' });
@@ -555,7 +571,7 @@ function resetarAutenticadorAdministrador() {
 
 /** Lista quem tem acesso à pasta, à planilha base, ao arquivo de cache e às pastas acima — rode no editor. */
 function diagnosticarCompartilhamento() {
-  _soDono_();
+  _soDono_('diagnosticarCompartilhamento');
   const dono = Session.getEffectiveUser().getEmail();
   const desc = (tipo, x) => {
     let acesso = '?', perm = '?';
@@ -576,7 +592,7 @@ function diagnosticarCompartilhamento() {
 
 /** Deixa pasta, planilha e cache só com o dono (tira link e pessoas) e apaga o token do GitHub — rode no editor. */
 function restringirCompartilhamento() {
-  _soDono_();
+  _soDono_('restringirCompartilhamento');
   const dono = Session.getEffectiveUser().getEmail();
   const fechar = x => {
     try { x.setSharing(DriveApp.Access.PRIVATE, DriveApp.Permission.NONE); } catch (e) { Logger.log('Link de ' + x.getName() + ': ' + e); }
@@ -594,7 +610,7 @@ function restringirCompartilhamento() {
 
 /** Rode no editor: autoriza o Gmail (1ª vez) e manda um e-mail de teste para você mesmo. */
 function testarEmail() {
-  _soDono_();
+  _soDono_('testarEmail');
   const eu = Session.getEffectiveUser().getEmail();
   GmailApp.sendEmail(eu, 'Teste — ' + CONFIG.TITULO, 'Se este e-mail chegou, o envio dos convites pelo GmailApp está funcionando.');
   Logger.log('E-mail de teste enviado para ' + eu + '. Confira a caixa de entrada.');
@@ -736,7 +752,11 @@ function _agoraTxt_() { return Utilities.formatDate(new Date(), CONFIG.FUSO, 'dd
 function _prepararAcao_(token) {
   const sessao = _sessao_(token);
   if (!sessao) return { erroPadrao: { expirado: true } };
-  if (!sessao.admin) return { erroPadrao: { ok: false, erro: 'Somente o administrador executa esta ação.' } };
+  if (!sessao.admin) {
+    let quem = ''; try { quem = (new Error()).stack.split('\n')[2] || ''; } catch (e) {}
+    _registrar_(sessao.email, 'Ação de administrador negada', '', 'NEGADO', 'perfil ' + sessao.perfil + ' ' + String(quem).trim().substring(0, 120));
+    return { erroPadrao: { ok: false, erro: 'Somente o administrador executa esta ação.' } };
+  }
   return { sessao: sessao, ss: SpreadsheetApp.openById(CONFIG.ID_BASE) };
 }
 
@@ -766,7 +786,7 @@ function _limparEmail_(v) {
 
 /** Confere a leitura da SGP e a aba Usuarios — rode no editor. */
 function diagnosticarLogin() {
-  _soDono_();
+  _soDono_('diagnosticarLogin');
   const u = _lerUsuarios_();
   Logger.log('Usuários lidos da SGP: ' + u.length);
   try { const U = _usuarios_(); Logger.log('Aba Usuarios: ' + U.lista.length + ' cadastro(s): ' + U.lista.map(x => x.email + ' [' + x.perfil + ', ' + x.situacao + ']').join('; ')); } catch (e) { Logger.log('Aba Usuarios: ' + e); }
@@ -781,31 +801,38 @@ function _abaLog_(ss) {
   let aba = ss.getSheetByName(CONFIG.ABA_LOG);
   if (!aba) {
     aba = ss.insertSheet(CONFIG.ABA_LOG);
-    aba.appendRow(['Data/Hora', 'Usuário', 'Ação', 'Chave', 'Resultado', 'Detalhe']);
+    aba.appendRow(COLS_LOG);
     aba.setFrozenRows(1);
+  } else if (aba.getLastColumn() < COLS_LOG.length) {
+    aba.getRange(1, aba.getLastColumn() + 1, 1, COLS_LOG.length - aba.getLastColumn()).setValues([COLS_LOG.slice(aba.getLastColumn())]);
   }
   return aba;
 }
 
+/** Registro de ações (aba LogAcoes). Grava também a conta Google que estava no navegador. */
 function _logAcao_(ss, email, acao, chave, resultado, detalhe) {
   try {
-    _abaLog_(ss).appendRow([Utilities.formatDate(new Date(), CONFIG.FUSO, 'dd/MM/yyyy HH:mm:ss'), email, acao, chave, resultado, String(detalhe || '').substring(0, 900)]);
+    _abaLog_(ss || _base_()).appendRow([Utilities.formatDate(new Date(), CONFIG.FUSO, 'dd/MM/yyyy HH:mm:ss'), String(email || ''), acao, String(chave || ''),
+      resultado, String(detalhe || '').substring(0, 900), _contaGoogle_() || '(não identificada)']);
   } catch (e) { Logger.log('Log não gravado: ' + e); }
 }
+/** Atalho quando não há planilha aberta à mão (nunca interrompe o fluxo). */
+function _registrar_(email, acao, chave, resultado, detalhe) { try { _logAcao_(_base_(), email, acao, chave, resultado, detalhe); } catch (e) { Logger.log('Log: ' + e); } }
 
 function obterLogAcoes(token, quantidade) {
   const sessao = _sessao_(token);
   if (!sessao) return { expirado: true };
-  if (!sessao.admin) return { ok: false, erro: 'Somente administrador.' };
+  if (!sessao.admin) { _registrar_(sessao.email, 'Ação de administrador negada', '', 'NEGADO', 'tentou ler o registro'); return { ok: false, erro: 'Somente administrador.' }; }
   try {
-    const aba = _abaLog_(SpreadsheetApp.openById(CONFIG.ID_BASE));
-    const n = Math.min(quantidade || 100, 500), total = aba.getLastRow();
-    if (total < 2) return { ok: true, linhas: [] };
+    const ss = SpreadsheetApp.openById(CONFIG.ID_BASE), aba = _abaLog_(ss);
+    const n = Math.min(quantidade || 1000, 5000), total = aba.getLastRow();
+    _logAcao_(ss, sessao.email, 'Consultou o registro', '', 'OK', 'últimas ' + n + ' linhas');
+    if (total < 2) return { ok: true, linhas: [], total: 0 };
     const ini = Math.max(2, total - n + 1);
-    const linhas = aba.getRange(ini, 1, total - ini + 1, 6).getValues()
-      .map(l => ({ quando: _dataTxt_(l[0]), quem: String(l[1]), acao: String(l[2]), chave: String(l[3]), resultado: String(l[4]), detalhe: String(l[5]) }))
+    const linhas = aba.getRange(ini, 1, total - ini + 1, COLS_LOG.length).getValues()
+      .map(l => ({ quando: l[0] instanceof Date ? Utilities.formatDate(l[0], CONFIG.FUSO, 'dd/MM/yyyy HH:mm:ss') : String(l[0]), quem: String(l[1]), acao: String(l[2]), chave: String(l[3]), resultado: String(l[4]), detalhe: String(l[5]), conta: String(l[6] || '') }))
       .reverse();
-    return { ok: true, linhas: linhas };
+    return { ok: true, linhas: linhas, total: total - 1 };
   } catch (e) { return { ok: false, erro: String(e.message || e) }; }
 }
 
@@ -819,7 +846,7 @@ function obterLogAcoes(token, quantidade) {
  * Pode rodar de novo sem medo: só cria o que estiver faltando.
  */
 function instalarPatrimonio() {
-  _soDono_();
+  _soDono_('instalarPatrimonio');
   let pasta = null;
   const idPasta = _PROPS_.getProperty('ID_PASTA');
   if (idPasta) { try { pasta = DriveApp.getFolderById(idPasta); } catch (e) { pasta = null; } }
@@ -887,6 +914,7 @@ function _base_() {
 function carregarDados(token, forcar) {
   const sessao = _sessao_(token);
   if (!sessao) return { expirado: true };
+  _registrar_(sessao.email, forcar ? 'Recarregou os dados' : 'Abriu o sistema', '', 'OK', 'perfil ' + sessao.perfil);
   try {
     const ss = _base_();
     let compacto = forcar ? null : _lerCache_();
@@ -1160,7 +1188,7 @@ function salvarConfig(token, tipo, linhas) {
 
 /** Refaz o arquivo compacto a partir da aba Bens — rode no editor se editar a aba à mão. */
 function refazerCache() {
-  _soDono_();
+  _soDono_('refazerCache');
   const c = _gravarCache_(_base_());
   Logger.log('Arquivo compacto refeito: ' + c.linhas.length + ' bens.');
 }
