@@ -19,7 +19,7 @@
  */
 
 /** Versão deste arquivo — o versionar.sh mantém igual à da interface. */
-const CODIGO_VERSAO = '1.4.1';
+const CODIGO_VERSAO = '1.4.2';
 
 const _PROPS_ = PropertiesService.getScriptProperties();
 
@@ -48,13 +48,9 @@ const CONFIG = {
 
   LOTE_MAX: 2500,          // linhas por chamada na importação (cada chamada fica em poucos segundos)
 
-  // ---- Login (comum a todos os sistemas: planilha Efetivo SPRF-CE, aba SGP)
-  ID_LOGIN:        '1hjw3_XM7qglPGBabhQeba8KGhK2p-MR1l9rtzVEGG_k',
-  ABA_LOGIN:       'SGP',
-  COL_LOGIN_MATR:  2,   // B  MATRÍCULA
-  COL_LOGIN_NOME:  3,   // C  SERVIDOR
-  COL_LOGIN_LOT:   6,   // F  LOTAÇÃO ATUAL
-  COL_LOGIN_EMAIL: 7,   // G  E-MAIL
+  // ---- Acesso: só quem o administrador cadastrar em Configurações › Usuários,
+  //      e somente e-mail funcional da PRF. Não depende de planilha de terceiros (SGP).
+  DOMINIO_EMAIL: 'prf.gov.br',
   ADMINS: ['marcelo.leitao@prf.gov.br'],   // sempre administrador (garante o acesso inicial)
   SESSAO_SEG: 2 * 3600,        // sessão cai após 2 h sem uso
   SESSAO_MAX_SEG: 12 * 3600,   // e, de qualquer forma, 12 h depois do login
@@ -215,16 +211,12 @@ function login(email, senha) {
   finally { if (lock) lock.releaseLock(); }
 }
 
-/** Bloqueado, travado ou fora do efetivo (SGP): devolve a recusa; senão null. */
+/** Bloqueado, travado ou e-mail fora do domínio da PRF: devolve a recusa; senão null. */
 function _barreira_(U, u) {
   if (u.situacao === 'Bloqueado') { _logAcao_(U.ss, u.email, 'Login recusado', u.email, 'NEGADO', 'usuário bloqueado'); return { ok: false, erro: 'Acesso bloqueado. Fale com o administrador do sistema.' }; }
   const agora = Date.now(), travado = Number(u.travadoAte) || 0;
   if (travado > agora) return { ok: false, erro: 'Muitas tentativas erradas. Tente de novo em ' + Math.ceil((travado - agora) / 60000) + ' min ou use "Esqueci minha senha".' };
-  if (CONFIG.ADMINS.indexOf(u.email) < 0) {
-    let noSgp = true;
-    try { noSgp = _lerUsuarios_().some(x => x.email === u.email); } catch (e) { noSgp = true; }   // SGP fora do ar não tranca ninguém
-    if (!noSgp) { _logAcao_(U.ss, u.email, 'Login recusado', u.email, 'NEGADO', 'fora do efetivo (SGP)'); return { ok: false, erro: 'Seu e-mail não consta mais no efetivo da 16ª SPRF (SGP). Fale com o administrador do sistema.' }; }
-  }
+  if (!_emailPrf_(u.email)) { _logAcao_(U.ss, u.email, 'Login recusado', u.email, 'NEGADO', 'e-mail fora do domínio ' + CONFIG.DOMINIO_EMAIL); return { ok: false, erro: 'Acesso somente com e-mail @' + CONFIG.DOMINIO_EMAIL + '. Fale com o administrador do sistema.' }; }
   return null;
 }
 
@@ -489,28 +481,37 @@ function listarUsuarios(token) {
   } catch (e) { return { ok: false, erro: String(e.message || e) }; }
 }
 
-/** Convida (ou reconvida) um e-mail do SGP e envia o link para ele criar a senha. */
-function convidarUsuario(token, email, perfil) {
+/** Convida (ou reconvida) um e-mail @prf.gov.br e envia o link para ele criar a senha.
+ *  Nome e lotação são informados pelo administrador (não vêm de planilha de terceiros). */
+function convidarUsuario(token, email, perfil, nome, lotacao) {
   const p = _prepararAcao_(token); if (p.erroPadrao) return p.erroPadrao;
   let lock;
   try {
     email = _limparEmail_(email);
     if (PERFIS.indexOf(perfil) < 0) return { ok: false, erro: 'Perfil inválido.' };
-    const sgp = _lerUsuarios_().find(x => x.email === email);
-    if (!sgp) return { ok: false, erro: 'E-mail não encontrado no efetivo (planilha SGP). Confira a digitação.' };
+    if (!_emailPrf_(email)) {
+      _logAcao_(p.ss, p.sessao.email, 'Convite recusado', email, 'NEGADO', 'e-mail fora do domínio ' + CONFIG.DOMINIO_EMAIL);
+      return { ok: false, erro: 'Só é possível conceder acesso a e-mail funcional @' + CONFIG.DOMINIO_EMAIL + '.' };
+    }
+    nome = String(nome || '').replace(/\s+/g, ' ').trim().substring(0, 120);
+    lotacao = String(lotacao || '').replace(/\s+/g, ' ').trim().substring(0, 120);
     lock = _travar_();
     const U = _usuarios_();
     let u = U.porEmail[email];
-    if (!u) u = _novoUsuario_(U, { email: email, nome: sgp.nome, lotacao: sgp.lotacao, perfil: perfil, convidadoPor: p.sessao.email });
-    else _gravarUsuario_(U, u, { 'Nome': sgp.nome, 'Lotação': sgp.lotacao, 'Perfil': perfil, 'Situação': u.senha ? u.situacao : 'Convidado', 'Convidado Em': _agoraTxt_(), 'Convidado Por': p.sessao.email });
+    if (!nome) nome = u && u.nome ? u.nome : '';
+    if (!nome) return { ok: false, erro: 'Informe o nome da pessoa.' };
+    if (!lotacao && u) lotacao = u.lotacao || '';
+    const dados = { nome: nome, lotacao: lotacao };
+    if (!u) u = _novoUsuario_(U, { email: email, nome: dados.nome, lotacao: dados.lotacao, perfil: perfil, convidadoPor: p.sessao.email });
+    else _gravarUsuario_(U, u, { 'Nome': dados.nome, 'Lotação': dados.lotacao, 'Perfil': perfil, 'Situação': u.senha ? u.situacao : 'Convidado', 'Convidado Em': _agoraTxt_(), 'Convidado Por': p.sessao.email });
     const tipo = u.senha ? 'redefinir' : 'convite';
     const codigo = _novoLink_(U, u, tipo, CONFIG.CONVITE_HORAS * 3600000);
     let enviado = false, falhaEnvio = '';
     if (CONFIG.ENVIAR_EMAIL) { try { _enviarEmailLink_(u, codigo, tipo); enviado = true; } catch (e) { falhaEnvio = String(e.message || e); } }
     _logAcao_(U.ss, p.sessao.email, tipo === 'convite' ? 'Convite gerado' : 'Link de nova senha gerado', email, 'OK', perfil + (enviado ? ' • e-mail enviado' : ' • link entregue ao administrador') + (falhaEnvio ? ' • falha no e-mail: ' + falhaEnvio : ''));
     const txt = _textoLink_(u, codigo, tipo);
-    return { ok: true, email: email, nome: sgp.nome, tipo: tipo, enviado: enviado, falhaEnvio: falhaEnvio, link: txt.url, assunto: txt.assunto, texto: txt.texto,
-      msg: (enviado ? 'E-mail enviado para ' : 'Link gerado para ') + sgp.nome + '.' };
+    return { ok: true, email: email, nome: dados.nome, tipo: tipo, enviado: enviado, falhaEnvio: falhaEnvio, link: txt.url, assunto: txt.assunto, texto: txt.texto,
+      msg: (enviado ? 'E-mail enviado para ' : 'Link gerado para ') + dados.nome + '.' };
   } catch (e) { return { ok: false, erro: 'Falha ao convidar: ' + (e.message || e) }; }
   finally { if (lock) lock.releaseLock(); }
 }
@@ -546,10 +547,10 @@ function alterarUsuario(token, email, acao, valor) {
 function convidarAdministrador() {
   _soDono_('convidarAdministrador');
   const email = CONFIG.ADMINS[0];
-  const sgp = _lerUsuarios_().find(x => x.email === email) || { nome: 'Administrador', lotacao: '' };
+  const dados = { nome: 'Marcelo José Oliveira Leitão', lotacao: 'NULOG-CE' };
   const U = _usuarios_();
   let u = U.porEmail[email];
-  if (!u) u = _novoUsuario_(U, { email: email, nome: sgp.nome, lotacao: sgp.lotacao, perfil: 'Administrador', convidadoPor: 'instalação' });
+  if (!u) u = _novoUsuario_(U, { email: email, nome: dados.nome, lotacao: dados.lotacao, perfil: 'Administrador', convidadoPor: 'instalação' });
   const tipo = u.senha ? 'redefinir' : 'convite';
   const codigo = _novoLink_(U, u, tipo, CONFIG.CONVITE_HORAS * 3600000);
   if (CONFIG.ENVIAR_EMAIL) { try { _enviarEmailLink_(u, codigo, tipo); Logger.log('Link enviado por e-mail para ' + email + '.'); } catch (e) { Logger.log('E-mail não enviado: ' + e); } }
@@ -760,37 +761,23 @@ function _prepararAcao_(token) {
   return { sessao: sessao, ss: SpreadsheetApp.openById(CONFIG.ID_BASE) };
 }
 
-function _lerUsuarios_() {
-  const cache = CacheService.getScriptCache();
-  const guardado = cache.get('usuarios_sgp');
-  if (guardado) return JSON.parse(guardado);
-  const aba = SpreadsheetApp.openById(CONFIG.ID_LOGIN).getSheetByName(CONFIG.ABA_LOGIN);
-  if (!aba) throw new Error('aba "' + CONFIG.ABA_LOGIN + '" não encontrada');
-  const nCols = Math.max(CONFIG.COL_LOGIN_EMAIL, CONFIG.COL_LOGIN_MATR, CONFIG.COL_LOGIN_NOME, CONFIG.COL_LOGIN_LOT);
-  const saida = [];
-  aba.getRange(1, 1, aba.getLastRow(), nCols).getValues().forEach(l => {
-    const email = _limparEmail_(l[CONFIG.COL_LOGIN_EMAIL - 1]);
-    const matr = String(l[CONFIG.COL_LOGIN_MATR - 1] || '').replace(/\.0$/, '').replace(/\D/g, '');
-    if (email.indexOf('@') > 0 && matr) saida.push({ email: email, matricula: matr, nome: String(l[CONFIG.COL_LOGIN_NOME - 1] || '').trim(), lotacao: String(l[CONFIG.COL_LOGIN_LOT - 1] || '').trim() });
-  });
-  try { const j = JSON.stringify(saida); if (j.length < 95000) cache.put('usuarios_sgp', j, 600); } catch (e) {}
-  return saida;
-}
-
-/** Remove espaços e restos de colagem; aceita "@prf.gov.b" (erro de digitação na SGP). */
+/** Remove espaços e restos de colagem; corrige "@prf.gov.b" (erro comum de digitação). */
 function _limparEmail_(v) {
   let e = String(v || '').trim().toLowerCase().replace(/[^a-z0-9.@_\-]/g, '');
   if (/@prf\.gov\.b$/.test(e)) e += 'r';
   return e;
 }
 
-/** Confere a leitura da SGP e a aba Usuarios — rode no editor. */
+/** true só para e-mail funcional da PRF (nome@prf.gov.br). */
+function _emailPrf_(e) {
+  const d = CONFIG.DOMINIO_EMAIL.replace(/\./g, '\\.');
+  return new RegExp('^[a-z0-9][a-z0-9._\\-]*@' + d + '$').test(String(e || ''));
+}
+
+/** Confere a aba Usuarios — rode no editor. */
 function diagnosticarLogin() {
   _soDono_('diagnosticarLogin');
-  const u = _lerUsuarios_();
-  Logger.log('Usuários lidos da SGP: ' + u.length);
   try { const U = _usuarios_(); Logger.log('Aba Usuarios: ' + U.lista.length + ' cadastro(s): ' + U.lista.map(x => x.email + ' [' + x.perfil + ', ' + x.situacao + ']').join('; ')); } catch (e) { Logger.log('Aba Usuarios: ' + e); }
-  CONFIG.ADMINS.forEach(a => Logger.log('Administrador ' + a + ': ' + (u.some(x => x.email === a) ? 'encontrado' : 'NÃO ENCONTRADO na SGP')));
 }
 
 /* ------------------------------------------------------------ */
