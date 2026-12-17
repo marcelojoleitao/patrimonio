@@ -46,7 +46,7 @@ window.addEventListener('error', function (ev) {
 
 
 /* ---------- Estado ---------- */
-const VERSAO_APP = '1.3.1';
+const VERSAO_APP = '1.3.2';
 const CHAVE_TOKEN = 'patrimonio_prf_token';
 const CHAVE_COLS = 'patrimonio_colunas';
 const CHAVE_FILTROS_OCULTOS = 'patrimonio_filtros_ocultos';
@@ -1377,13 +1377,13 @@ function renderUsuarios() {
         ${u.fixo ? '' : '<button class="link-btn usu-acao" data-a="remover" style="color:var(--vermelho)">remover</button>'}</td></tr>`).join('');
     htm('config-conteudo', `<div class="cartao largo">
       <div class="cartao-cab"><h3>Usuários do sistema</h3><small>${fmtInt(r.linhas.length)} cadastro(s) • acesso só por convite</small></div>
-      <div class="cartao-dica" style="font-size:12.5px; margin-bottom:10px">Informe o e-mail funcional (precisa estar no efetivo/SGP) e o perfil. A pessoa recebe um link (válido por 72 h, uso único) para criar a própria senha.
-        Por enquanto o domínio prf.gov.br não aceita e-mail automático do sistema: o link aparece aqui para você enviar pelo <b>Gmail</b> ou <b>WhatsApp</b>.
+      <div class="cartao-dica" style="font-size:12.5px; margin-bottom:10px">Informe o e-mail funcional (precisa estar no efetivo/SGP) e o perfil. A pessoa recebe por e-mail um link (válido por 72 h, uso único) para criar a própria senha.
+        O e-mail sai pela sua caixa do Gmail; o link também aparece aqui, caso prefira mandar pelo <b>WhatsApp</b>.
         <b>Operador</b> consulta tudo (painel, bens, estrutura, relatórios). <b>Administrador</b> também importa relatórios, configura e cadastra usuários.</div>
       <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:12px">
         <input class="entrada" id="usu-email" placeholder="nome.sobrenome@prf.gov.br" style="max-width:320px">
         <select class="entrada" id="usu-perfil" style="max-width:180px">${r.perfis.map(p => `<option>${p}</option>`).join('')}</select>
-        <button class="btn amarelo" id="usu-convidar">Gerar convite</button></div>
+        <button class="btn amarelo" id="usu-convidar">Enviar convite</button></div>
       ${caixaLink()}
       <div class="tabela-rol" style="max-height:62vh"><table class="tabela"><thead><tr><th>Nome / e-mail</th><th>Lotação</th><th>Perfil</th><th>Situação</th><th>Último acesso</th><th>Convidado em</th><th></th></tr></thead>
       <tbody>${linhas || '<tr><td colspan="7"><div class="vazio">Nenhum usuário cadastrado.</div></td></tr>'}</tbody></table></div></div>`);
@@ -1415,11 +1415,11 @@ function confirmarNaTela(b, verbo) {
 
 async function convidar(email, perfil) {
   if (!email) { toast('Informe o e-mail.'); return; }
-  const b = el('usu-convidar'); if (b) { b.disabled = true; b.textContent = 'Gerando…'; }
+  const b = el('usu-convidar'); if (b) { b.disabled = true; b.textContent = 'Enviando…'; }
   try {
     const r = await chamar('convidarUsuario', email, perfil);
     ESTADO.ultimoLink = r; toast(r.msg || 'Link gerado.'); renderUsuarios();
-  } catch (e) { toast(e.message, true); if (b) { b.disabled = false; b.textContent = 'Gerar convite'; } }
+  } catch (e) { toast(e.message, true); if (b) { b.disabled = false; b.textContent = 'Enviar convite'; } }
 }
 
 /** Caixa com o link gerado e os atalhos para repassar (Gmail, WhatsApp, copiar). */

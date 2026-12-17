@@ -19,7 +19,7 @@
  */
 
 /** Versão deste arquivo — o versionar.sh mantém igual à da interface. */
-const CODIGO_VERSAO = '1.3.1';
+const CODIGO_VERSAO = '1.3.2';
 
 const _PROPS_ = PropertiesService.getScriptProperties();
 
@@ -66,10 +66,10 @@ const CONFIG = {
   TENTATIVAS_MAX: 5,          // erros de senha seguidos até travar
   TRAVA_MIN: 15,              // minutos de trava
   SENHA_MIN: 8,
-  // Envio automático de e-mail: o domínio prf.gov.br rejeita (DMARC) e-mail enviado pelo Apps Script.
-  // Desligado: o link aparece para o administrador repassar (Gmail/WhatsApp). Para religar, se a TI
-  // autorizar o Google no domínio: Propriedade do script ENVIAR_EMAIL = sim.
-  ENVIAR_EMAIL: (_PROPS_.getProperty('ENVIAR_EMAIL') || '').toLowerCase() === 'sim',
+  // E-mail de convite/nova senha sai pelo GmailApp (caixa de quem implantou — mesma rota do Gmail web,
+  // autenticada). O MailApp é recusado pelo DMARC do prf.gov.br. Para desligar o envio:
+  // Propriedade do script ENVIAR_EMAIL = nao (o link continua aparecendo para o administrador).
+  ENVIAR_EMAIL: (_PROPS_.getProperty('ENVIAR_EMAIL') || 'sim').toLowerCase() !== 'nao',
 
   CACHE_SEG: 300,
   FUSO: 'America/Fortaleza'
@@ -363,9 +363,16 @@ function convidarAdministrador() {
   if (!u) u = _novoUsuario_(U, { email: email, nome: sgp.nome, lotacao: sgp.lotacao, perfil: 'Administrador', convidadoPor: 'instalação' });
   const tipo = u.senha ? 'redefinir' : 'convite';
   const codigo = _novoLink_(U, u, tipo, CONFIG.CONVITE_HORAS * 3600000);
-  if (CONFIG.ENVIAR_EMAIL) { _enviarEmailLink_(u, codigo, tipo); Logger.log('Link enviado por e-mail para ' + email + '.'); }
+  if (CONFIG.ENVIAR_EMAIL) { try { _enviarEmailLink_(u, codigo, tipo); Logger.log('Link enviado por e-mail para ' + email + '.'); } catch (e) { Logger.log('E-mail não enviado: ' + e); } }
   Logger.log('Abra este link no navegador (conta @prf.gov.br) para criar a sua senha — vale ' + CONFIG.CONVITE_HORAS + ' h e só uma vez:');
   Logger.log(_textoLink_(u, codigo, tipo).url);
+}
+
+/** Rode no editor: autoriza o Gmail (1ª vez) e manda um e-mail de teste para você mesmo. */
+function testarEmail() {
+  const eu = Session.getEffectiveUser().getEmail();
+  GmailApp.sendEmail(eu, 'Teste — ' + CONFIG.TITULO, 'Se este e-mail chegou, o envio dos convites pelo GmailApp está funcionando.');
+  Logger.log('E-mail de teste enviado para ' + eu + '. Confira a caixa de entrada.');
 }
 
 /* ---------- Apoio ---------- */
@@ -443,8 +450,9 @@ function _enviarEmailLink_(u, codigo, tipo) {
     '<p style="margin:22px 0"><a href="' + url + '" style="background:#F2B705;color:#14213A;text-decoration:none;font-weight:bold;padding:11px 20px;border-radius:8px">' + (convite ? 'Criar minha senha' : 'Criar nova senha') + '</a></p>' +
     '<p style="font-size:12px;color:#5A6883">O link vale por ' + validade + ' e só pode ser usado uma vez. Entre com a sua conta @prf.gov.br no navegador. Não encaminhe este e-mail.</p>' +
     '</div></div>';
-  MailApp.sendEmail({ to: u.email, subject: assunto, htmlBody: html, name: CONFIG.TITULO,
-    body: (convite ? 'Crie sua senha de acesso: ' : 'Crie uma nova senha: ') + url + ' (válido por ' + validade + ')' });
+  // GmailApp (não MailApp): sai pela caixa do Gmail de quem implantou e passa no DMARC do prf.gov.br.
+  GmailApp.sendEmail(u.email, assunto, (convite ? 'Crie sua senha de acesso: ' : 'Crie uma nova senha: ') + url + ' (válido por ' + validade + ')',
+    { htmlBody: html, name: CONFIG.TITULO });
 }
 
 function _conferirSenha_(senha) {
