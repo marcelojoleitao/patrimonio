@@ -19,7 +19,7 @@
  */
 
 /** Versão deste arquivo — o versionar.sh mantém igual à da interface. */
-const CODIGO_VERSAO = '1.2.2';
+const CODIGO_VERSAO = '1.3.0';
 
 const _PROPS_ = PropertiesService.getScriptProperties();
 
@@ -55,8 +55,17 @@ const CONFIG = {
   COL_LOGIN_NOME:  3,   // C  SERVIDOR
   COL_LOGIN_LOT:   6,   // F  LOTAÇÃO ATUAL
   COL_LOGIN_EMAIL: 7,   // G  E-MAIL
-  ADMINS: ['marcelo.leitao@prf.gov.br'],
+  ADMINS: ['marcelo.leitao@prf.gov.br'],   // sempre administrador (garante o acesso inicial)
   SESSAO_SEG: 6 * 3600,
+
+  // ---- Usuários (acesso por convite + senha própria)
+  ABA_USUARIOS: 'Usuarios',
+  URL_APP: 'https://script.google.com/a/macros/prf.gov.br/s/AKfycbwxpZnJI7AdUeNHT5Ir3_3_Od83OlkxOlUBDs8MMZtBcctSVm8OEAOol-31WbM6yHxb/exec',
+  CONVITE_HORAS: 72,          // validade do link de convite
+  REDEFINIR_MIN: 60,          // validade do link de "esqueci minha senha"
+  TENTATIVAS_MAX: 5,          // erros de senha seguidos até travar
+  TRAVA_MIN: 15,              // minutos de trava
+  SENHA_MIN: 8,
 
   CACHE_SEG: 300,
   FUSO: 'America/Fortaleza'
@@ -74,6 +83,9 @@ const COLS_CFG_UNID = ['Unidade', 'Código', 'Exibir', 'Unidade Mãe', 'Observa�
 const COLS_CFG_LOC = ['Código', 'Localidade', 'Exibir', 'Localidade Mãe', 'Unidade', 'Observação', 'Alterado Em', 'Alterado Por'];
 const COLS_IMP = ['Data/Hora', 'Usuário', 'Tipo', 'Arquivo', 'Linhas', 'Novos', 'Saíram', 'Alterados', 'Situação', 'Detalhe'];
 const COLS_HIST = ['Data Importação', 'Tombamento', 'Campo', 'Antes', 'Depois'];
+const COLS_USU = ['E-mail', 'Nome', 'Lotação', 'Perfil', 'Situação', 'Senha', 'Sal', 'Link (hash)', 'Link Tipo', 'Link Expira',
+  'Convidado Em', 'Convidado Por', 'Último Acesso', 'Tentativas', 'Travado Até'];
+const PERFIS = ['Operador', 'Administrador'];
 
 /** Grupos de material (4 primeiros dígitos do Código Material) — tirados do Inventário do SIPAC. */
 const GRUPOS_PADRAO = [
@@ -163,21 +175,32 @@ function diagnosticarHtml() {
 /*  LOGIN / SESSÃO (padrão — não alterar)                         */
 /* ------------------------------------------------------------ */
 
-function login(email, matricula) {
-  email = String(email || '').trim().toLowerCase();
-  matricula = String(matricula || '').replace(/\D/g, '');
-  if (!email || !matricula) return { ok: false, erro: 'Informe e-mail e matrícula.' };
-  let usuarios;
-  try { usuarios = _lerUsuarios_(); }
-  catch (e) { return { ok: false, erro: 'Não foi possível ler a base de acesso (SGP): ' + e.message }; }
+/* Acesso: só quem foi convidado pelo administrador (aba Usuarios) e criou a própria senha.
+   A senha é guardada como HMAC-SHA256 repetido (sal por usuário + chave secreta nas Propriedades). */
+
+function login(email, senha) {
   email = _limparEmail_(email);
-  const u = usuarios.find(x => x.email === email);
-  if (!u) return { ok: false, erro: 'E-mail não encontrado na base SGP.' };
-  if (u.matricula !== matricula) return { ok: false, erro: 'Matrícula não confere com o e-mail informado.' };
-  const token = Utilities.getUuid();
-  const sessao = { email: email, nome: u.nome, lotacao: u.lotacao, admin: CONFIG.ADMINS.indexOf(email) >= 0, criadoEm: Date.now() };
-  CacheService.getScriptCache().put('sessao_' + token, JSON.stringify(sessao), CONFIG.SESSAO_SEG);
-  return { ok: true, token: token, usuario: { email: email, nome: u.nome, lotacao: u.lotacao, admin: sessao.admin } };
+  senha = String(senha || '');
+  if (!email || !senha) return { ok: false, erro: 'Informe e-mail e senha.' };
+  let lock;
+  try {
+    lock = _travar_();
+    const U = _usuarios_(), u = U.porEmail[email];
+    const negar = { ok: false, erro: 'E-mail ou senha incorretos.' };
+    if (!u || !u.senha) return u && u.situacao === 'Convidado' ? { ok: false, erro: 'Seu cadastro ainda não foi concluído: use o link do convite enviado ao seu e-mail.' } : negar;
+    if (u.situacao === 'Bloqueado') return { ok: false, erro: 'Acesso bloqueado. Fale com o administrador do sistema.' };
+    const agora = Date.now(), travado = Number(u.travadoAte) || 0;
+    if (travado > agora) return { ok: false, erro: 'Muitas tentativas erradas. Tente de novo em ' + Math.ceil((travado - agora) / 60000) + ' min ou use "Esqueci minha senha".' };
+    if (_hashSenha_(senha, u.sal) !== u.senha) {
+      const n = (Number(u.tentativas) || 0) + 1;
+      _gravarUsuario_(U, u, { 'Tentativas': n >= CONFIG.TENTATIVAS_MAX ? 0 : n, 'Travado Até': n >= CONFIG.TENTATIVAS_MAX ? String(agora + CONFIG.TRAVA_MIN * 60000) : '' });
+      if (n >= CONFIG.TENTATIVAS_MAX) { _logAcao_(U.ss, email, 'Login travado', email, 'TRAVA', CONFIG.TENTATIVAS_MAX + ' erros seguidos'); return { ok: false, erro: 'Muitas tentativas erradas. Acesso travado por ' + CONFIG.TRAVA_MIN + ' min.' }; }
+      return negar;
+    }
+    _gravarUsuario_(U, u, { 'Tentativas': 0, 'Travado Até': '', 'Último Acesso': _agoraTxt_() });
+    return _abrirSessao_(u);
+  } catch (e) { return { ok: false, erro: 'Não foi possível entrar: ' + (e.message || e) }; }
+  finally { if (lock) lock.releaseLock(); }
 }
 
 function sair(token) {
@@ -185,13 +208,247 @@ function sair(token) {
   return { ok: true };
 }
 
+function _abrirSessao_(u) {
+  const token = Utilities.getUuid() + Utilities.getUuid().replace(/-/g, '');
+  const admin = u.perfil === 'Administrador' || CONFIG.ADMINS.indexOf(u.email) >= 0;
+  const sessao = { email: u.email, nome: u.nome, lotacao: u.lotacao, admin: admin, perfil: admin ? 'Administrador' : 'Operador', criadoEm: Date.now() };
+  CacheService.getScriptCache().put('sessao_' + token, JSON.stringify(sessao), CONFIG.SESSAO_SEG);
+  return { ok: true, token: token, usuario: { email: u.email, nome: u.nome, lotacao: u.lotacao, admin: admin } };
+}
+
 function _sessao_(token) {
   if (!token) return null;
-  const s = CacheService.getScriptCache().get('sessao_' + token);
+  const cache = CacheService.getScriptCache();
+  const s = cache.get('sessao_' + token);
   if (!s) return null;
-  CacheService.getScriptCache().put('sessao_' + token, s, CONFIG.SESSAO_SEG);   // renova a validade
-  return JSON.parse(s);
+  const sessao = JSON.parse(s);
+  // Usuário bloqueado/removido/com perfil trocado depois do login: a sessão cai na hora.
+  const rev = cache.get('revogado_' + sessao.email);
+  if (rev && Number(rev) >= sessao.criadoEm) { cache.remove('sessao_' + token); return null; }
+  cache.put('sessao_' + token, s, CONFIG.SESSAO_SEG);   // renova a validade
+  return sessao;
 }
+
+function _revogarSessoes_(email) { CacheService.getScriptCache().put('revogado_' + email, String(Date.now()), CONFIG.SESSAO_SEG + 60); }
+
+/* ---------- Convite, criação e redefinição de senha ---------- */
+
+/** O navegador abriu o sistema com ?convite=… ou ?redefinir=…: confere o link. */
+function validarLink(codigo) {
+  try {
+    const U = _usuarios_(), u = _usuarioPorLink_(U, codigo);
+    if (!u) return { ok: false, erro: 'Link inválido ou já usado. Peça um novo ao administrador ou use "Esqueci minha senha".' };
+    if (Number(u.linkExpira) < Date.now()) return { ok: false, erro: 'Este link expirou. ' + (u.linkTipo === 'convite' ? 'Peça ao administrador para reenviar o convite.' : 'Peça outro em "Esqueci minha senha".') };
+    return { ok: true, email: u.email, nome: u.nome, tipo: u.linkTipo };
+  } catch (e) { return { ok: false, erro: String(e.message || e) }; }
+}
+
+/** Cria (convite) ou troca (redefinição) a senha pelo link e já abre a sessão. */
+function definirSenha(codigo, senha) {
+  let lock;
+  try {
+    const erroSenha = _conferirSenha_(senha); if (erroSenha) return { ok: false, erro: erroSenha };
+    lock = _travar_();
+    const U = _usuarios_(), u = _usuarioPorLink_(U, codigo);
+    if (!u) return { ok: false, erro: 'Link inválido ou já usado.' };
+    if (Number(u.linkExpira) < Date.now()) return { ok: false, erro: 'Este link expirou.' };
+    if (u.situacao === 'Bloqueado') return { ok: false, erro: 'Acesso bloqueado. Fale com o administrador.' };
+    const sal = Utilities.getUuid();
+    const tipo = u.linkTipo;
+    _gravarUsuario_(U, u, { 'Senha': _hashSenha_(String(senha), sal), 'Sal': sal, 'Situação': 'Ativo', 'Link (hash)': '', 'Link Tipo': '', 'Link Expira': '', 'Tentativas': 0, 'Travado Até': '', 'Último Acesso': _agoraTxt_() });
+    _revogarSessoes_(u.email);
+    _logAcao_(U.ss, u.email, tipo === 'convite' ? 'Cadastro concluído' : 'Senha redefinida', u.email, 'OK', '');
+    u.senha = 'x';
+    return _abrirSessao_(u);
+  } catch (e) { return { ok: false, erro: String(e.message || e) }; }
+  finally { if (lock) lock.releaseLock(); }
+}
+
+/** "Esqueci minha senha": responde sempre igual (não revela quem tem cadastro). */
+function esqueciSenha(email) {
+  const resposta = { ok: true, msg: 'Se este e-mail tiver acesso ao sistema, você vai receber um link para criar uma nova senha (válido por ' + CONFIG.REDEFINIR_MIN + ' min). Confira também o spam.' };
+  email = _limparEmail_(email);
+  if (!email || email.indexOf('@') < 1) return { ok: false, erro: 'Informe o seu e-mail funcional.' };
+  const cache = CacheService.getScriptCache();
+  if (cache.get('esqueci_' + email)) return resposta;          // um pedido a cada 5 min por e-mail
+  cache.put('esqueci_' + email, '1', 300);
+  let lock;
+  try {
+    lock = _travar_();
+    const U = _usuarios_(), u = U.porEmail[email];
+    if (!u || u.situacao !== 'Ativo') return resposta;
+    const codigo = _novoLink_(U, u, 'redefinir', CONFIG.REDEFINIR_MIN * 60000);
+    _enviarEmailLink_(u, codigo, 'redefinir');
+    _logAcao_(U.ss, email, 'Pediu nova senha', email, 'OK', 'link enviado');
+  } catch (e) { Logger.log('esqueciSenha: ' + e); }
+  finally { if (lock) lock.releaseLock(); }
+  return resposta;
+}
+
+/* ---------- Tela Usuários (administrador) ---------- */
+
+function listarUsuarios(token) {
+  const p = _prepararAcao_(token); if (p.erroPadrao) return p.erroPadrao;
+  try {
+    const U = _usuarios_();
+    return { ok: true, perfis: PERFIS, linhas: U.lista.map(u => ({ email: u.email, nome: u.nome, lotacao: u.lotacao, perfil: u.perfil, situacao: u.situacao,
+      convidadoEm: u.convidadoEm, convidadoPor: u.convidadoPor, ultimoAcesso: u.ultimoAcesso, linkPendente: !!u.linkHash && Number(u.linkExpira) > Date.now(),
+      linkExpirado: !!u.linkHash && Number(u.linkExpira) <= Date.now(), travado: Number(u.travadoAte) > Date.now(), fixo: CONFIG.ADMINS.indexOf(u.email) >= 0 })) };
+  } catch (e) { return { ok: false, erro: String(e.message || e) }; }
+}
+
+/** Convida (ou reconvida) um e-mail do SGP e envia o link para ele criar a senha. */
+function convidarUsuario(token, email, perfil) {
+  const p = _prepararAcao_(token); if (p.erroPadrao) return p.erroPadrao;
+  let lock;
+  try {
+    email = _limparEmail_(email);
+    if (PERFIS.indexOf(perfil) < 0) return { ok: false, erro: 'Perfil inválido.' };
+    const sgp = _lerUsuarios_().find(x => x.email === email);
+    if (!sgp) return { ok: false, erro: 'E-mail não encontrado no efetivo (planilha SGP). Confira a digitação.' };
+    lock = _travar_();
+    const U = _usuarios_();
+    let u = U.porEmail[email];
+    if (!u) u = _novoUsuario_(U, { email: email, nome: sgp.nome, lotacao: sgp.lotacao, perfil: perfil, convidadoPor: p.sessao.email });
+    else _gravarUsuario_(U, u, { 'Nome': sgp.nome, 'Lotação': sgp.lotacao, 'Perfil': perfil, 'Situação': u.senha ? u.situacao : 'Convidado', 'Convidado Em': _agoraTxt_(), 'Convidado Por': p.sessao.email });
+    const codigo = _novoLink_(U, u, u.senha ? 'redefinir' : 'convite', CONFIG.CONVITE_HORAS * 3600000);
+    _enviarEmailLink_(u, codigo, u.senha ? 'redefinir' : 'convite');
+    _logAcao_(U.ss, p.sessao.email, 'Convite enviado', email, 'OK', perfil);
+    return { ok: true, msg: 'Convite enviado para ' + email + ' (' + sgp.nome + ').' };
+  } catch (e) { return { ok: false, erro: 'Falha ao convidar: ' + (e.message || e) }; }
+  finally { if (lock) lock.releaseLock(); }
+}
+
+/** acao: 'perfil' (valor = Operador|Administrador) | 'bloquear' | 'desbloquear' | 'remover' */
+function alterarUsuario(token, email, acao, valor) {
+  const p = _prepararAcao_(token); if (p.erroPadrao) return p.erroPadrao;
+  let lock;
+  try {
+    email = _limparEmail_(email);
+    if (CONFIG.ADMINS.indexOf(email) >= 0 && acao !== 'perfil') return { ok: false, erro: 'O administrador principal não pode ser bloqueado nem removido.' };
+    if (email === p.sessao.email && acao !== 'perfil') return { ok: false, erro: 'Você não pode bloquear ou remover o próprio acesso.' };
+    lock = _travar_();
+    const U = _usuarios_(), u = U.porEmail[email];
+    if (!u) return { ok: false, erro: 'Usuário não encontrado.' };
+    if (acao === 'perfil') {
+      if (PERFIS.indexOf(valor) < 0) return { ok: false, erro: 'Perfil inválido.' };
+      if (CONFIG.ADMINS.indexOf(email) >= 0 && valor !== 'Administrador') return { ok: false, erro: 'O administrador principal continua administrador.' };
+      _gravarUsuario_(U, u, { 'Perfil': valor });
+    } else if (acao === 'bloquear') _gravarUsuario_(U, u, { 'Situação': 'Bloqueado', 'Link (hash)': '', 'Link Tipo': '', 'Link Expira': '' });
+    else if (acao === 'desbloquear') _gravarUsuario_(U, u, { 'Situação': u.senha ? 'Ativo' : 'Convidado', 'Tentativas': 0, 'Travado Até': '' });
+    else if (acao === 'remover') U.aba.deleteRow(u.linha);
+    else return { ok: false, erro: 'Ação desconhecida.' };
+    _revogarSessoes_(email);
+    _logAcao_(U.ss, p.sessao.email, 'Usuário: ' + acao, email, 'OK', valor || '');
+    return { ok: true };
+  } catch (e) { return { ok: false, erro: String(e.message || e) }; }
+  finally { if (lock) lock.releaseLock(); }
+}
+
+/** Rode no editor UMA vez: autoriza o envio de e-mail e manda ao administrador principal o link para criar a senha dele. */
+function convidarAdministrador() {
+  const email = CONFIG.ADMINS[0];
+  const sgp = _lerUsuarios_().find(x => x.email === email) || { nome: 'Administrador', lotacao: '' };
+  const U = _usuarios_();
+  let u = U.porEmail[email];
+  if (!u) u = _novoUsuario_(U, { email: email, nome: sgp.nome, lotacao: sgp.lotacao, perfil: 'Administrador', convidadoPor: 'instalação' });
+  const tipo = u.senha ? 'redefinir' : 'convite';
+  const codigo = _novoLink_(U, u, tipo, CONFIG.CONVITE_HORAS * 3600000);
+  _enviarEmailLink_(u, codigo, tipo);
+  Logger.log('Link enviado para ' + email + '. Abra o e-mail e crie a sua senha.');
+}
+
+/* ---------- Apoio ---------- */
+
+function _usuarios_() {
+  const ss = _base_();
+  const aba = _garantirAba_(ss, CONFIG.ABA_USUARIOS, COLS_USU);
+  const n = aba.getLastRow();
+  const vals = n > 1 ? aba.getRange(2, 1, n - 1, COLS_USU.length).getValues() : [];
+  const lista = [], porEmail = {};
+  vals.forEach((l, i) => {
+    const t = l.map(_txt_), email = _limparEmail_(t[0]);
+    if (!email) return;
+    const u = { linha: i + 2, email: email, nome: t[1], lotacao: t[2], perfil: t[3] || 'Operador', situacao: t[4] || 'Convidado', senha: t[5], sal: t[6],
+      linkHash: t[7], linkTipo: t[8], linkExpira: t[9], convidadoEm: t[10], convidadoPor: t[11], ultimoAcesso: t[12], tentativas: t[13], travadoAte: t[14] };
+    lista.push(u); porEmail[email] = u;
+  });
+  return { ss: ss, aba: aba, lista: lista, porEmail: porEmail };
+}
+
+function _novoUsuario_(U, d) {
+  const linha = COLS_USU.map(c => ({ 'E-mail': d.email, 'Nome': d.nome, 'Lotação': d.lotacao, 'Perfil': d.perfil, 'Situação': 'Convidado',
+    'Convidado Em': _agoraTxt_(), 'Convidado Por': d.convidadoPor, 'Tentativas': 0 })[c] ?? '');
+  U.aba.appendRow(linha.map(String));
+  const nova = _usuarios_();
+  Object.assign(U, nova);
+  return U.porEmail[d.email];
+}
+
+function _gravarUsuario_(U, u, campos) {
+  Object.keys(campos).forEach(c => {
+    const col = COLS_USU.indexOf(c); if (col < 0) throw new Error('Coluna desconhecida: ' + c);
+    U.aba.getRange(u.linha, col + 1).setNumberFormat('@').setValue(String(campos[c]));
+  });
+}
+
+function _novoLink_(U, u, tipo, validadeMs) {
+  const codigo = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '');
+  _gravarUsuario_(U, u, { 'Link (hash)': _hashLink_(codigo), 'Link Tipo': tipo, 'Link Expira': String(Date.now() + validadeMs) });
+  return codigo;
+}
+
+function _usuarioPorLink_(U, codigo) {
+  codigo = String(codigo || '').replace(/[^a-f0-9]/gi, '');
+  if (codigo.length < 40) return null;
+  const h = _hashLink_(codigo);
+  return U.lista.find(u => u.linkHash && u.linkHash === h) || null;
+}
+
+function _enviarEmailLink_(u, codigo, tipo) {
+  const url = CONFIG.URL_APP + '?' + (tipo === 'convite' ? 'convite' : 'redefinir') + '=' + codigo;
+  const convite = tipo === 'convite';
+  const validade = convite ? CONFIG.CONVITE_HORAS + ' horas' : CONFIG.REDEFINIR_MIN + ' minutos';
+  const assunto = convite ? 'Convite de acesso — ' + CONFIG.TITULO : 'Nova senha — ' + CONFIG.TITULO;
+  const html = '<div style="font-family:Arial,sans-serif;font-size:14px;color:#14213A;max-width:560px">' +
+    '<div style="background:#0B2C5C;color:#fff;padding:14px 18px;border-radius:8px 8px 0 0;font-weight:bold">' + _esc_(CONFIG.TITULO) + '</div>' +
+    '<div style="border:1px solid #D9DFEA;border-top:0;padding:18px;border-radius:0 0 8px 8px">' +
+    '<p>Olá, ' + _esc_(String(u.nome || '').split(' ')[0] || '') + '.</p>' +
+    (convite ? '<p>Você recebeu acesso ao sistema <b>' + _esc_(CONFIG.NOME_CURTO) + '</b> da ' + _esc_(CONFIG.SUBTITULO) + '. Para concluir o cadastro, crie a sua senha pelo botão abaixo.</p>'
+             : '<p>Recebemos um pedido para criar uma nova senha no sistema <b>' + _esc_(CONFIG.NOME_CURTO) + '</b>. Se não foi você, ignore este e-mail: sua senha atual continua valendo.</p>') +
+    '<p style="margin:22px 0"><a href="' + url + '" style="background:#F2B705;color:#14213A;text-decoration:none;font-weight:bold;padding:11px 20px;border-radius:8px">' + (convite ? 'Criar minha senha' : 'Criar nova senha') + '</a></p>' +
+    '<p style="font-size:12px;color:#5A6883">O link vale por ' + validade + ' e só pode ser usado uma vez. Entre com a sua conta @prf.gov.br no navegador. Não encaminhe este e-mail.</p>' +
+    '</div></div>';
+  MailApp.sendEmail({ to: u.email, subject: assunto, htmlBody: html, name: CONFIG.TITULO,
+    body: (convite ? 'Crie sua senha de acesso: ' : 'Crie uma nova senha: ') + url + ' (válido por ' + validade + ')' });
+}
+
+function _conferirSenha_(senha) {
+  senha = String(senha || '');
+  if (senha.length < CONFIG.SENHA_MIN) return 'A senha precisa ter pelo menos ' + CONFIG.SENHA_MIN + ' caracteres.';
+  if (!/[A-Za-z]/.test(senha) || !/\d/.test(senha)) return 'Use letras e números na senha.';
+  if (senha.length > 128) return 'Senha longa demais.';
+  return '';
+}
+
+function _segredo_() {
+  let s = _PROPS_.getProperty('SEGREDO_SENHAS');
+  if (!s) { s = Utilities.getUuid() + Utilities.getUuid(); _PROPS_.setProperty('SEGREDO_SENHAS', s); }
+  return s;
+}
+
+function _hashSenha_(senha, sal) {
+  const chave = _segredo_() + '|' + sal;
+  let h = Utilities.computeHmacSha256Signature(senha, chave);
+  for (let i = 0; i < 1500; i++) h = Utilities.computeHmacSha256Signature(h, Utilities.newBlob(chave).getBytes());
+  return Utilities.base64Encode(h);
+}
+
+function _hashLink_(codigo) {
+  return Utilities.base64Encode(Utilities.computeHmacSha256Signature(String(codigo), _segredo_()));
+}
+
+function _agoraTxt_() { return Utilities.formatDate(new Date(), CONFIG.FUSO, 'dd/MM/yyyy HH:mm'); }
 
 /** Ações que gravam: só administrador. Uso: const p = _prepararAcao_(token); if (p.erroPadrao) return p.erroPadrao; */
 function _prepararAcao_(token) {
@@ -225,10 +482,11 @@ function _limparEmail_(v) {
   return e;
 }
 
-/** Confere a leitura da SGP — rode no editor. */
+/** Confere a leitura da SGP e a aba Usuarios — rode no editor. */
 function diagnosticarLogin() {
   const u = _lerUsuarios_();
   Logger.log('Usuários lidos da SGP: ' + u.length);
+  try { const U = _usuarios_(); Logger.log('Aba Usuarios: ' + U.lista.length + ' cadastro(s): ' + U.lista.map(x => x.email + ' [' + x.perfil + ', ' + x.situacao + ']').join('; ')); } catch (e) { Logger.log('Aba Usuarios: ' + e); }
   CONFIG.ADMINS.forEach(a => Logger.log('Administrador ' + a + ': ' + (u.some(x => x.email === a) ? 'encontrado' : 'NÃO ENCONTRADO na SGP')));
 }
 

@@ -46,7 +46,7 @@ window.addEventListener('error', function (ev) {
 
 
 /* ---------- Estado ---------- */
-const VERSAO_APP = '1.2.2';
+const VERSAO_APP = '1.3.0';
 const CHAVE_TOKEN = 'patrimonio_prf_token';
 const CHAVE_COLS = 'patrimonio_colunas';
 const CHAVE_FILTROS_OCULTOS = 'patrimonio_filtros_ocultos';
@@ -189,29 +189,88 @@ function mostrarTela(qual) {
 }
 
 function iniciarSessao() {
-  const t = lerGuardado(CHAVE_TOKEN);
-  if (t) { ESTADO.token = t; carregar(false); } else mostrarTela('login');
+  // Aberto pelo link do e-mail (?convite=… ou ?redefinir=…): vai direto para "criar senha".
+  const seguir = () => { const t = lerGuardado(CHAVE_TOKEN); if (t) { ESTADO.token = t; carregar(false); } else mostrarTela('login'); };
+  try {
+    google.script.url.getLocation(loc => {
+      const p = (loc && loc.parameter) || {}, codigo = p.convite || p.redefinir;
+      if (!codigo) return seguir();
+      ESTADO.linkCodigo = String(codigo);
+      mostrarTela('login'); modoLogin('link');
+      msgLogin('', 'Conferindo o link…');
+      google.script.run.withSuccessHandler(r => {
+        if (!r || !r.ok) { modoLogin('entrar'); ESTADO.linkCodigo = null; msgLogin((r && r.erro) || 'Link inválido.'); limparUrl(); return; }
+        const e = el('login-email'); if (e) { e.value = r.email; e.readOnly = true; }
+        txt('link-titulo', r.tipo === 'convite' ? 'Olá, ' + (String(r.nome || '').split(' ')[0] || '') + '! Crie a sua senha para concluir o cadastro.' : 'Crie a sua nova senha.');
+        msgLogin('', '');
+        const n = el('nova-senha'); if (n) setTimeout(() => n.focus(), 50);
+      }).withFailureHandler(e => { modoLogin('entrar'); msgLogin('Sem conexão com o servidor: ' + (e && e.message ? e.message : e)); }).validarLink(ESTADO.linkCodigo);
+    });
+  } catch (e) { seguir(); }
+}
+
+function limparUrl() { try { google.script.history.replace(null, {}, ''); } catch (e) {} }
+
+function modoLogin(modo) {
+  cls('login-entrar', 'oculto', modo !== 'entrar');
+  cls('login-link', 'oculto', modo !== 'link');
+  if (modo === 'entrar') { const e = el('login-email'); if (e) e.readOnly = false; }
+}
+
+function msgLogin(erro, ok) {
+  const e = el('login-erro'), o = el('login-ok');
+  if (e) { e.textContent = erro || ''; e.classList.toggle('oculto', !erro); }
+  if (o) { o.textContent = ok || ''; o.classList.toggle('oculto', !ok); }
 }
 
 function entrar() {
-  const email = val('login-email').trim(), matricula = val('login-matricula').trim();
-  const btn = el('btn-entrar'), erro = el('login-erro');
-  if (erro) erro.classList.add('oculto');
-  if (!email || !matricula) { if (erro) { erro.textContent = 'Informe e-mail e matrícula.'; erro.classList.remove('oculto'); } return; }
+  const email = val('login-email').trim(), senha = val('login-senha');
+  const btn = el('btn-entrar');
+  msgLogin('', '');
+  if (!email || !senha) { msgLogin('Informe e-mail e senha.'); return; }
   if (btn) { btn.disabled = true; btn.textContent = 'Entrando…'; }
   google.script.run
     .withSuccessHandler(r => {
       if (btn) { btn.disabled = false; btn.textContent = 'Entrar'; }
-      if (!r || !r.ok) { if (erro) { erro.textContent = (r && r.erro) || 'Não foi possível entrar.'; erro.classList.remove('oculto'); } return; }
+      if (!r || !r.ok) { msgLogin((r && r.erro) || 'Não foi possível entrar.'); return; }
       ESTADO.token = r.token; guardar(CHAVE_TOKEN, r.token);
-      const m = el('login-matricula'); if (m) m.value = '';
+      const m = el('login-senha'); if (m) m.value = '';
       carregar(false);
     })
     .withFailureHandler(e => {
       if (btn) { btn.disabled = false; btn.textContent = 'Entrar'; }
-      if (erro) { erro.textContent = 'Sem conexão com o servidor: ' + (e && e.message ? e.message : e); erro.classList.remove('oculto'); }
+      msgLogin('Sem conexão com o servidor: ' + (e && e.message ? e.message : e));
     })
-    .login(email, matricula);
+    .login(email, senha);
+}
+
+function criarSenha() {
+  const s1 = val('nova-senha'), s2 = val('nova-senha2'), btn = el('btn-criar-senha');
+  msgLogin('', '');
+  if (s1.length < 8 || !/[A-Za-z]/.test(s1) || !/\d/.test(s1)) { msgLogin('A senha precisa ter pelo menos 8 caracteres, com letras e números.'); return; }
+  if (s1 !== s2) { msgLogin('As duas senhas não são iguais.'); return; }
+  if (btn) { btn.disabled = true; btn.textContent = 'Gravando…'; }
+  google.script.run
+    .withSuccessHandler(r => {
+      if (btn) { btn.disabled = false; btn.textContent = 'Criar senha e entrar'; }
+      if (!r || !r.ok) { msgLogin((r && r.erro) || 'Não foi possível gravar a senha.'); return; }
+      ['nova-senha', 'nova-senha2'].forEach(id => { const x = el(id); if (x) x.value = ''; });
+      ESTADO.linkCodigo = null; limparUrl(); modoLogin('entrar');
+      ESTADO.token = r.token; guardar(CHAVE_TOKEN, r.token);
+      carregar(false);
+    })
+    .withFailureHandler(e => { if (btn) { btn.disabled = false; btn.textContent = 'Criar senha e entrar'; } msgLogin('Sem conexão com o servidor: ' + (e && e.message ? e.message : e)); })
+    .definirSenha(ESTADO.linkCodigo, s1);
+}
+
+function esqueciSenha() {
+  const email = val('login-email').trim();
+  if (!email) { msgLogin('Digite o seu e-mail funcional acima e clique de novo em "Esqueci minha senha".'); const e = el('login-email'); if (e) e.focus(); return; }
+  const b = el('btn-esqueci'); if (b) b.disabled = true;
+  google.script.run
+    .withSuccessHandler(r => { if (b) b.disabled = false; if (!r || !r.ok) msgLogin((r && r.erro) || 'Não foi possível enviar.'); else msgLogin('', r.msg); })
+    .withFailureHandler(e => { if (b) b.disabled = false; msgLogin('Sem conexão com o servidor: ' + (e && e.message ? e.message : e)); })
+    .esqueciSenha(email);
 }
 
 function sair() {
@@ -1248,6 +1307,7 @@ async function gravarBens() {
    ============================================================ */
 function renderConfig() {
   document.querySelectorAll('#sub-config .subaba').forEach(b => b.classList.toggle('ativa', b.dataset.sub === ESTADO.subConfig));
+  if (ESTADO.subConfig === 'usuarios') return renderUsuarios();
   const ehU = ESTADO.subConfig === 'unidades';
   const T = { u: new Map(), l: new Map() };
   ESTADO.bens.forEach(b => { b.pu.forEach(n => T.u.set(n, (T.u.get(n) || 0) + 1)); b.pl.forEach(c => T.l.set(c, (T.l.get(c) || 0) + 1)); });
@@ -1296,6 +1356,70 @@ function renderConfig() {
     toast(n + ' marcada(s). Clique em Salvar para gravar.');
   });
   ouvir('cfg-salvar', 'click', () => salvarConfiguracao(ehU));
+}
+
+/* ---------- Usuários (acesso por convite) ---------- */
+function renderUsuarios() {
+  htm('config-conteudo', '<div class="cartao largo"><div class="vazio">Lendo os usuários…</div></div>');
+  const run = servidor('listarUsuarios', r => {
+    if (!r || !r.ok) { htm('config-conteudo', `<div class="cartao largo"><div class="vazio">${esc((r && r.erro) || 'Falha ao ler.')}</div></div>`); return; }
+    ESTADO.usuarios = r.linhas;
+    const sit = u => u.situacao === 'Bloqueado' ? '<span class="badge alienado">bloqueado</span>'
+      : u.situacao === 'Ativo' ? '<span class="badge" style="background:#E6F4EA; color:var(--verde)">ativo</span>' + (u.travado ? ' <span class="badge atualizar">travado (senha)</span>' : '')
+      : `<span class="badge atualizar">convidado${u.linkExpirado ? ' — link expirou' : u.linkPendente ? ' — aguardando senha' : ''}</span>`;
+    const linhas = r.linhas.slice().sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR')).map(u => `<tr data-e="${escAttr(u.email)}">
+      <td><b>${esc(u.nome)}</b><div class="cartao-dica">${esc(u.email)}</div></td><td>${esc(u.lotacao)}</td>
+      <td><select class="entrada usu-perfil" style="padding:4px 6px; font-size:12.5px" ${u.fixo ? 'disabled title="Administrador principal"' : ''}>${r.perfis.map(p => `<option ${p === u.perfil ? 'selected' : ''}>${p}</option>`).join('')}</select></td>
+      <td>${sit(u)}</td><td style="white-space:nowrap">${esc(u.ultimoAcesso || '—')}</td><td style="white-space:nowrap">${esc(u.convidadoEm || '')}<div class="cartao-dica">${esc(u.convidadoPor || '')}</div></td>
+      <td style="white-space:nowrap">
+        <button class="link-btn usu-acao" data-a="reenviar" title="${u.situacao === 'Ativo' ? 'Envia link para criar nova senha' : 'Envia o convite de novo'}">${u.situacao === 'Ativo' ? 'enviar nova senha' : 'reenviar convite'}</button>
+        ${u.fixo ? '' : u.situacao === 'Bloqueado' ? '<button class="link-btn usu-acao" data-a="desbloquear">desbloquear</button>' : '<button class="link-btn usu-acao" data-a="bloquear" style="color:var(--vermelho)">bloquear</button>'}
+        ${u.fixo ? '' : '<button class="link-btn usu-acao" data-a="remover" style="color:var(--vermelho)">remover</button>'}</td></tr>`).join('');
+    htm('config-conteudo', `<div class="cartao largo">
+      <div class="cartao-cab"><h3>Usuários do sistema</h3><small>${fmtInt(r.linhas.length)} cadastro(s) • acesso só por convite</small></div>
+      <div class="cartao-dica" style="font-size:12.5px; margin-bottom:10px">Informe o e-mail funcional (precisa estar no efetivo/SGP) e o perfil. A pessoa recebe um e-mail com um link válido por 72 h para criar a própria senha.
+        <b>Operador</b> consulta tudo (painel, bens, estrutura, relatórios). <b>Administrador</b> também importa relatórios, configura e cadastra usuários.</div>
+      <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:12px">
+        <input class="entrada" id="usu-email" placeholder="nome.sobrenome@prf.gov.br" style="max-width:320px">
+        <select class="entrada" id="usu-perfil" style="max-width:180px">${r.perfis.map(p => `<option>${p}</option>`).join('')}</select>
+        <button class="btn amarelo" id="usu-convidar">Enviar convite</button></div>
+      <div class="tabela-rol" style="max-height:62vh"><table class="tabela"><thead><tr><th>Nome / e-mail</th><th>Lotação</th><th>Perfil</th><th>Situação</th><th>Último acesso</th><th>Convidado em</th><th></th></tr></thead>
+      <tbody>${linhas || '<tr><td colspan="7"><div class="vazio">Nenhum usuário cadastrado.</div></td></tr>'}</tbody></table></div></div>`);
+    ouvir('usu-convidar', 'click', () => convidar(val('usu-email').trim(), val('usu-perfil')));
+    ouvir('usu-email', 'keydown', e => { if (e.key === 'Enter') convidar(val('usu-email').trim(), val('usu-perfil')); });
+    document.querySelectorAll('#config-conteudo tr[data-e]').forEach(tr => {
+      const email = tr.dataset.e, u = r.linhas.find(x => x.email === email);
+      const sel = tr.querySelector('.usu-perfil'); if (sel) sel.addEventListener('change', () => acaoUsuario(email, 'perfil', sel.value));
+      tr.querySelectorAll('.usu-acao').forEach(b => b.addEventListener('click', () => {
+        const a = b.dataset.a;
+        if (a === 'reenviar') return convidar(email, u.perfil);
+        if (a === 'remover' && !confirmarNaTela(b, 'remover')) return;
+        if (a === 'bloquear' && !confirmarNaTela(b, 'bloquear')) return;
+        acaoUsuario(email, a);
+      }));
+    });
+  });
+  if (run) run.listarUsuarios(ESTADO.token);
+}
+
+/** Confirmação sem caixa do navegador: o 1º clique pede confirmação no próprio botão. */
+function confirmarNaTela(b, verbo) {
+  if (b.dataset.conf === '1') return true;
+  b.dataset.conf = '1'; const t = b.textContent; b.textContent = 'confirmar ' + verbo + '?';
+  setTimeout(() => { b.dataset.conf = ''; b.textContent = t; }, 4000);
+  return false;
+}
+
+async function convidar(email, perfil) {
+  if (!email) { toast('Informe o e-mail.'); return; }
+  const b = el('usu-convidar'); if (b) { b.disabled = true; b.textContent = 'Enviando…'; }
+  try { const r = await chamar('convidarUsuario', email, perfil); toast(r.msg || 'Convite enviado.'); renderUsuarios(); }
+  catch (e) { toast(e.message, true); if (b) { b.disabled = false; b.textContent = 'Enviar convite'; } }
+}
+
+async function acaoUsuario(email, acao, valor) {
+  try { await chamar('alterarUsuario', email, acao, valor || ''); toast('Usuário atualizado: ' + email); renderUsuarios(); }
+  catch (e) { toast(e.message, true); renderUsuarios(); }
 }
 
 async function salvarConfiguracao(ehU) {
@@ -1347,9 +1471,14 @@ function iniciarApp() {
   ouvir('btn-atualizar', 'click', () => carregar(true));
   ouvir('btn-sair', 'click', sair);
   ouvir('btn-entrar', 'click', entrar);
-  ouvir('login-matricula', 'keydown', e => { if (e.key === 'Enter') entrar(); });
-  ouvir('login-email', 'keydown', e => { if (e.key === 'Enter') { const m = el('login-matricula'); if (m) m.focus(); } });
-  ouvir('btn-ver-matricula', 'click', () => { const m = el('login-matricula'), b = el('btn-ver-matricula'); if (!m) return; m.type = m.type === 'password' ? 'text' : 'password'; if (b) b.textContent = m.type === 'password' ? 'ver' : 'ocultar'; });
+  ouvir('login-senha', 'keydown', e => { if (e.key === 'Enter') entrar(); });
+  ouvir('login-email', 'keydown', e => { if (e.key === 'Enter') { const m = el(ESTADO.linkCodigo ? 'nova-senha' : 'login-senha'); if (m) m.focus(); } });
+  const verSenha = (campo, botao) => ouvir(botao, 'click', () => { const m = el(campo), b = el(botao); if (!m) return; m.type = m.type === 'password' ? 'text' : 'password'; if (b) b.textContent = m.type === 'password' ? 'ver' : 'ocultar'; });
+  verSenha('login-senha', 'btn-ver-senha'); verSenha('nova-senha', 'btn-ver-nova');
+  ouvir('btn-esqueci', 'click', esqueciSenha);
+  ouvir('btn-criar-senha', 'click', criarSenha);
+  ouvir('nova-senha2', 'keydown', e => { if (e.key === 'Enter') criarSenha(); });
+  ouvir('btn-voltar-entrar', 'click', () => { ESTADO.linkCodigo = null; limparUrl(); modoLogin('entrar'); msgLogin('', ''); });
   ouvir('busca', 'input', debounce(() => { ESTADO.busca = val('busca').trim(); aplicar(); }, 250));
   ouvir('btn-limpar', 'click', limparTudo);
   ouvir('btn-csv', 'click', exportarCsv);

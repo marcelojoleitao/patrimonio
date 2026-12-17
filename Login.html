@@ -18,19 +18,37 @@
              placeholder="nome.sobrenome@prf.gov.br">
     </div>
 
-    <div class="campo">
-      <label class="rotulo" for="login-matricula">Matrícula</label>
-      <div class="campo-senha">
-        <input type="password" id="login-matricula" class="entrada"
-               autocomplete="current-password" inputmode="numeric"
-               placeholder="Somente números">
-        <button type="button" class="botao-ver" id="btn-ver-matricula" aria-label="Mostrar matrícula">ver</button>
+    <div id="login-entrar">
+      <div class="campo">
+        <label class="rotulo" for="login-senha">Senha</label>
+        <div class="campo-senha">
+          <input type="password" id="login-senha" class="entrada" autocomplete="current-password" placeholder="Sua senha">
+          <button type="button" class="botao-ver" id="btn-ver-senha" aria-label="Mostrar senha">ver</button>
+        </div>
       </div>
+      <button class="btn amarelo grande" id="btn-entrar">Entrar</button>
+      <p style="text-align:center; margin:10px 0 0"><button type="button" class="link-btn" id="btn-esqueci">Esqueci minha senha</button></p>
     </div>
 
-    <button class="btn amarelo grande" id="btn-entrar">Entrar</button>
+    <div id="login-link" class="oculto">
+      <p class="login-sub" id="link-titulo" style="margin-top:0">Crie a sua senha</p>
+      <div class="campo">
+        <label class="rotulo" for="nova-senha">Nova senha</label>
+        <div class="campo-senha">
+          <input type="password" id="nova-senha" class="entrada" autocomplete="new-password" placeholder="Mínimo 8 caracteres, letras e números">
+          <button type="button" class="botao-ver" id="btn-ver-nova" aria-label="Mostrar senha">ver</button>
+        </div>
+      </div>
+      <div class="campo">
+        <label class="rotulo" for="nova-senha2">Repita a senha</label>
+        <input type="password" id="nova-senha2" class="entrada" autocomplete="new-password">
+      </div>
+      <button class="btn amarelo grande" id="btn-criar-senha">Criar senha e entrar</button>
+      <p style="text-align:center; margin:10px 0 0"><button type="button" class="link-btn" id="btn-voltar-entrar">Voltar para o login</button></p>
+    </div>
 
     <p class="login-erro oculto" id="login-erro"></p>
-    <p class="login-rodape">Sem acesso? Fale com a Gestão Regional de Frota.<br><span style="opacity:.55; font-size:11px" id="login-versao">{{VERSAO}}</span></p>
+    <p class="login-ok oculto" id="login-ok" style="color:var(--verde); font-size:13px; text-align:center"></p>
+    <p class="login-rodape">Acesso somente por convite. Sem acesso? Fale com o NULOG-CE.<br><span style="opacity:.55; font-size:11px" id="login-versao">{{VERSAO}}</span></p>
   </div>
 </div>
