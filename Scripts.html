@@ -46,7 +46,7 @@ window.addEventListener('error', function (ev) {
 
 
 /* ---------- Estado ---------- */
-const VERSAO_APP = '1.3.3';
+const VERSAO_APP = '1.3.4';
 const CHAVE_TOKEN = 'patrimonio_prf_token';
 const CHAVE_COLS = 'patrimonio_colunas';
 const CHAVE_FILTROS_OCULTOS = 'patrimonio_filtros_ocultos';
@@ -913,9 +913,31 @@ async function alternarExibicao(t, k, exibir) {
   const linhas = atuais.filter(r => r[2] === 'NÃO' || r.slice(3).some(Boolean));
   try {
     await chamar('salvarConfig', tipo, linhas);
-    toast((exibir ? 'Voltou a ser exibida: ' : 'Ocultada: ') + ((ehU ? k : ((ESTADO.L.get(k) || {}).nome || k))));
+    const nome = ehU ? k : rotuloLoc(ESTADO.L.get(k) || { cod: k, nome: '' });
+    ESTADO.ultimaOcultacao = { t: t, k: k, exibir: exibir, nome: nome, ehU: ehU };
+    toast((exibir ? 'Voltou a ser exibida: ' : 'Ocultada: ') + nome);
     carregar(true);
   } catch (e) { toast('Erro ao salvar: ' + e.message, true); }
+}
+
+/** Faixa que explica a última ocultação feita na árvore, com Desfazer. */
+function faixaOcultacao() {
+  const o = ESTADO.ultimaOcultacao; if (!o) return '';
+  const oque = o.ehU ? 'A unidade' : 'A localidade';
+  const txtAcao = o.exibir
+    ? `${oque} <b>${esc(o.nome)}</b> voltou a aparecer no painel, nos filtros, na lista de bens e nesta árvore.`
+    : `${oque} <b>${esc(o.nome)}</b> foi ocultada${o.ehU ? ' (com as unidades e localidades abaixo dela)' : ' (com as sublocalidades)'}: some do painel, dos filtros, da lista de bens e desta árvore. Os bens continuam na base. Para ver ou reexibir: <b>ver ocultas</b> aqui em cima, o botão <b>Exibir tudo</b> na lateral ou <b>Configurações › ${o.ehU ? 'Unidades' : 'Localidades'}</b> (coluna Exibir).`;
+  return `<div id="faixa-ocultacao" style="border:1.5px solid ${o.exibir ? 'var(--verde)' : 'var(--amarelo)'}; background:${o.exibir ? '#EEF8F1' : '#FFFBEA'}; border-radius:10px; padding:10px 14px; margin:0 0 10px; font-size:13px; display:flex; gap:10px; align-items:center; flex-wrap:wrap">
+    <span style="flex:1; min-width:300px">${txtAcao}</span>
+    <button class="btn claro" id="ocu-desfazer">Desfazer</button><button class="link-btn" id="ocu-fechar">fechar</button></div>`;
+}
+
+/** Liga/desliga "mostrar ocultas" (mesmo efeito do alternador Exibir tudo da lateral). */
+function alternarMostrarOcultos(mostrar) {
+  ESTADO.mostrarOcultos = !!mostrar;
+  document.querySelectorAll('#alt-ocultos button').forEach(x => x.classList.toggle('ativo', (x.dataset.v === 'exibir') === ESTADO.mostrarOcultos));
+  aplicar();
+  if (ESTADO.aba === 'estrutura') renderEstrutura();
 }
 
 function renderEstrutura() {
@@ -948,17 +970,28 @@ function renderEstrutura() {
       <div class="arv-corpo">${locs}${semLoc ? `<div class="arv-loc" style="margin-left:16px; color:var(--tinta-suave)">• (sem localidade cadastrada) <span class="arv-n">${fmtInt(semLoc)}</span></div>` : ''}${filhos}</div></details>`;
   };
   const soltas = Array.from(ESTADO.U.values()).filter(u => u.nome !== ESTADO.raiz && (!u.pai || !ESTADO.U.has(u.pai)));
+  const nOcultas = Array.from(ESTADO.U.values()).filter(u => u.exibir === false).length + Array.from(ESTADO.L.values()).filter(l => l.exibir === false).length;
   htm('estrutura-conteudo', `<div class="cartao largo">
       <div class="cartao-cab"><h3>Unidades › localidades › sublocalidades</h3><small>número = bens (inclui o que está abaixo) • clique num nome para ver os bens</small></div>
       <div style="margin-bottom:8px"><button class="btn claro" id="arv-abrir">Abrir tudo</button> <button class="btn claro" id="arv-fechar">Fechar tudo</button>
-        <span class="cartao-dica">${ESTADO.mostrarOcultos ? 'Mostrando também o que está marcado para não exibir.' : 'Unidades e localidades marcadas para não exibir estão ocultas (veja Configurações).'}</span></div>
+        <span class="cartao-dica">${nOcultas ? `<b>${fmtInt(nOcultas)}</b> unidade(s)/localidade(s) oculta(s) — ` : ''}${ESTADO.mostrarOcultos
+          ? 'mostrando também as ocultas (com a etiqueta "não exibida" e o botão <b>reexibir</b>). <a href="#" id="ocu-ver">esconder as ocultas</a>'
+          : (nOcultas ? '<a href="#" id="ocu-ver">ver ocultas / reexibir</a>' : 'nenhuma oculta.')}</span></div>
+      ${faixaOcultacao()}
       <div class="arvore">${htmlUnid(ESTADO.raiz, 0)}${soltas.map(u => htmlUnid(u.nome, 0)).join('')}</div></div>
     <style>.arvore summary{cursor:pointer;padding:5px 2px;font-size:13px}.arvore code{font-size:11px;background:#EEF2FA;border-radius:4px;padding:1px 5px;color:var(--azul)}
       .arv-n{font-family:var(--fonte-dados);font-size:12px;color:var(--tinta-suave);margin:0 6px}.arv-resp{font-size:11.5px;color:var(--tinta-suave)}
       .arv-loc{font-size:12.5px;padding:3px 0;border-bottom:1px dashed #EEF1F6}.arv-ico{color:var(--tinta-suave)}.arv-unid{border-left:2px solid #E1E6EF;padding-left:6px;margin:2px 0}
       .arv-link{color:var(--azul);text-decoration:none}.arv-link:hover{text-decoration:underline}</style>`);
   document.querySelectorAll('.arv-link').forEach(a => a.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); filtrarRamo(a.dataset.t, a.dataset.k); }));
-  document.querySelectorAll('.arv-ocultar').forEach(a => a.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); alternarExibicao(a.dataset.t, a.dataset.k, a.dataset.exibir === '1'); }));
+  document.querySelectorAll('.arv-ocultar').forEach(a => a.addEventListener('click', e => {
+    e.preventDefault(); e.stopPropagation();
+    if (!confirmarNaTela(a, a.dataset.exibir === '1' ? 'reexibir' : 'ocultar')) return;
+    alternarExibicao(a.dataset.t, a.dataset.k, a.dataset.exibir === '1');
+  }));
+  ouvir('ocu-desfazer', 'click', () => { const o = ESTADO.ultimaOcultacao; if (o) alternarExibicao(o.t, o.k, !o.exibir); });
+  ouvir('ocu-fechar', 'click', () => { ESTADO.ultimaOcultacao = null; const c = el('faixa-ocultacao'); if (c) c.remove(); });
+  ouvir('ocu-ver', 'click', e => { e.preventDefault(); alternarMostrarOcultos(!ESTADO.mostrarOcultos); });
   ouvir('arv-abrir', 'click', () => document.querySelectorAll('.arvore details').forEach(d => d.open = true));
   ouvir('arv-fechar', 'click', () => document.querySelectorAll('.arvore details').forEach(d => d.open = false));
 }
