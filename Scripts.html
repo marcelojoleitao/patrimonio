@@ -31,6 +31,8 @@ function servidor(nome, aoOk, aoErro) {
 /* Erro de JavaScript vira aviso visível — sem isso a tela fica muda. */
 window.addEventListener('error', function (ev) {
   if (/ResizeObserver loop/i.test(String(ev.message || ''))) { ev.stopImmediatePropagation && ev.stopImmediatePropagation(); return; }
+  // Erro opaco de biblioteca externa (gráficos/planilha): não trava o sistema — só registra no console.
+  if (/^Script error\.?$/i.test(String(ev.message || '')) && !ev.filename) { console.warn('Erro em biblioteca externa (sem detalhes do navegador).'); return; }
   const msg = (ev.message || 'erro') + (ev.filename ? ' — linha ' + ev.lineno : '');
   let caixa = document.getElementById('aviso-erro');
   if (!caixa) {
@@ -44,7 +46,7 @@ window.addEventListener('error', function (ev) {
 
 
 /* ---------- Estado ---------- */
-const VERSAO_APP = '1.2.1';
+const VERSAO_APP = '1.2.2';
 const CHAVE_TOKEN = 'patrimonio_prf_token';
 const CHAVE_COLS = 'patrimonio_colunas';
 const CHAVE_FILTROS_OCULTOS = 'patrimonio_filtros_ocultos';
@@ -160,7 +162,7 @@ function carregarLib(nome, globalNome) {
   _libsCarregadas[nome] = new Promise((ok, falha) => {
     const tentar = i => {
       if (i >= urls.length) { _libsCarregadas[nome] = null; falha(new Error('Não consegui carregar a biblioteca ' + nome + '.')); return; }
-      const sc = document.createElement('script'); sc.src = urls[i];
+      const sc = document.createElement('script'); sc.crossOrigin = 'anonymous'; sc.src = urls[i];
       sc.onload = () => window[globalNome] ? ok(window[globalNome]) : tentar(i + 1);
       sc.onerror = () => tentar(i + 1);
       document.head.appendChild(sc);
@@ -615,6 +617,7 @@ function renderPainel() {
     kpi('Unidades / localidades', fmtInt(unids.size) + ' / ' + fmtInt(locs.size), 'com bens', 'ciano')
   ].join(''));
   GRAFICOS.forEach(g => { try { g.destroy(); } catch (e) {} }); GRAFICOS = [];
+  const vez = (ESTADO.vezPainel = (ESTADO.vezPainel || 0) + 1);
   htm('graficos', [
     cartao('Por tipo de material', barrasClic(topContagem(L, b => b.gNome, 14), 'grupo'), 'quantidade — clique para filtrar'),
     cartao('Valor por tipo de material', barrasClic(topContagem(L, b => b.gNome, 10, b => b.v), 'grupo', fmtMoeda), 'valor contábil'),
@@ -627,7 +630,9 @@ function renderPainel() {
   ].join(''));
   document.querySelectorAll('#graficos .barra-clic').forEach(x => x.addEventListener('click', () => alternarFiltro(x.dataset.dim, x.dataset.v)));
   carregarLib('chartjs', 'Chart').then(Chart => {
-    if (ESTADO.aba !== 'painel') return;
+    // Só desenha se esta ainda for a última versão do painel (evita dois gráficos no mesmo quadro).
+    if (ESTADO.aba !== 'painel' || vez !== ESTADO.vezPainel) return;
+    ['g-ano', 'g-estado'].forEach(id => { const c = el(id), g = c && Chart.getChart ? Chart.getChart(c) : null; if (g) g.destroy(); });
     const anos = new Map(); L.forEach(b => { const a = String(b.dt || '').slice(-4); if (/^\d{4}$/.test(a)) anos.set(a, (anos.get(a) || 0) + 1); });
     const ks = Array.from(anos.keys()).sort();
     const c1 = el('g-ano');
