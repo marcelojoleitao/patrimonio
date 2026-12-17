@@ -44,7 +44,7 @@ window.addEventListener('error', function (ev) {
 
 
 /* ---------- Estado ---------- */
-const VERSAO_APP = '1.1.0';
+const VERSAO_APP = '1.1.1';
 const CHAVE_TOKEN = 'patrimonio_prf_token';
 const CHAVE_COLS = 'patrimonio_colunas';
 const CHAVE_FILTROS_OCULTOS = 'patrimonio_filtros_ocultos';
@@ -1009,7 +1009,7 @@ const RELATORIOS = [
       'Abra <b>Informações Relativas à Localização do Bem</b>: marque <b>Unidade Responsável</b>, digite <b>SUPERINTENDENCIA NO CEARA</b> e escolha <b>SUPERINTENDENCIA NO CEARA/CE (10.16)</b> na lista; marque <b>Incluir Unidades Vinculadas à Unidade Responsável</b>.',
       'Em <b>Outras Informações</b>, marque <b>Sem Bens Alienados</b>. <u>Não</u> use o filtro "Unidade Gestora de Tombamento" (deixaria de fora os bens tombados pela Sede, PRF e outras SR).',
       'Ordenar por <b>Nº Tombamento</b>, Agrupar por <b>Unidade Responsável</b>, Formato de Saída <b>Planilha</b> → Buscar. Baixa um <b>.csv</b> de ~10 MB.'],
-    arquivo: '.csv', aceita: '.csv' }
+    arquivo: '.csv (ou o mesmo .csv compactado em .gz)', aceita: '.csv,.gz' }
 ];
 
 function renderAtualizar() {
@@ -1037,7 +1037,14 @@ function renderAtualizar() {
   RELATORIOS.forEach(r => ouvir('imp-ler-' + r.id, 'click', () => lerRelatorio(r.id)));
 }
 
-function lerArquivoTexto(arq) { return arq.text ? arq.text() : new Promise((ok, f) => { const fr = new FileReader(); fr.onload = () => ok(fr.result); fr.onerror = f; fr.readAsText(arq, 'utf-8'); }); }
+/** Lê texto UTF-8; aceita também o arquivo compactado (.gz), descompactado aqui no navegador. */
+function lerArquivoTexto(arq) {
+  if (/\.gz$/i.test(arq.name || '')) {
+    if (typeof DecompressionStream === 'undefined') return Promise.reject(new Error('Este navegador não descompacta .gz — envie o .csv original.'));
+    return new Response(arq.stream().pipeThrough(new DecompressionStream('gzip'))).text();
+  }
+  return arq.text ? arq.text() : new Promise((ok, f) => { const fr = new FileReader(); fr.onload = () => ok(fr.result); fr.onerror = f; fr.readAsText(arq, 'utf-8'); });
+}
 function lerArquivoBuffer(arq) { return arq.arrayBuffer ? arq.arrayBuffer() : new Promise((ok, f) => { const fr = new FileReader(); fr.onload = () => ok(fr.result); fr.onerror = f; fr.readAsArrayBuffer(arq); }); }
 
 async function lerRelatorio(tipo) {
