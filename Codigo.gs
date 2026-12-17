@@ -19,7 +19,7 @@
  */
 
 /** Versão deste arquivo — o versionar.sh mantém igual à da interface. */
-const CODIGO_VERSAO = '1.1.1';
+const CODIGO_VERSAO = '1.2.0';
 
 const _PROPS_ = PropertiesService.getScriptProperties();
 
@@ -677,6 +677,49 @@ function _brDia_(iso) { return iso ? iso.substring(8, 10) + '/' + iso.substring(
 function _esc_(t) { return String(t === null || t === undefined ? '' : t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
 function _decBR_(n) { return (Math.round((n || 0) * 100) / 100).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
 function _moedaBR_(n) { return 'R$ ' + _decBR_(n); }
+/**
+ * Importação por link (admin): baixa o relatório de um link do Dropbox ou do Google Drive
+ * e devolve o conteúdo em base64 para o navegador ler como se fosse um arquivo escolhido.
+ * Dropbox: link de compartilhamento (troca dl=0 por dl=1). Drive: link do arquivo (/file/d/ID ou ?id=ID).
+ */
+function baixarArquivoLink(token, url) {
+  const sessao = _sessao_(token);
+  if (!sessao) return { expirado: true };
+  if (!sessao.admin) return { ok: false, erro: 'Somente o administrador executa esta ação.' };
+  try {
+    url = String(url || '').trim();
+    if (!/^https:\/\//i.test(url)) return { ok: false, erro: 'Cole um link completo (https://…).' };
+    const host = (url.match(/^https:\/\/([^\/?#]+)/i) || [])[1].toLowerCase();
+    const LIMITE = 25 * 1024 * 1024;
+    let blob, nome = '';
+    if (/(^|\.)(drive|docs)\.google\.com$/.test(host)) {
+      const id = (url.match(/\/d\/([\w-]{20,})/) || url.match(/[?&]id=([\w-]{20,})/) || [])[1];
+      if (!id) return { ok: false, erro: 'Não achei o ID do arquivo no link do Drive.' };
+      const f = DriveApp.getFileById(id);
+      if (f.getSize() > LIMITE) return { ok: false, erro: 'Arquivo grande demais (' + Math.round(f.getSize() / 1048576) + ' MB). Use o .csv compactado (.gz).' };
+      blob = f.getBlob(); nome = f.getName();
+    } else if (/(^|\.)dropbox\.com$|(^|\.)dropboxusercontent\.com$/.test(host)) {
+      let u = url;
+      if (/(^|\.)dropbox\.com$/.test(host)) u = /[?&]dl=\d/.test(u) ? u.replace(/([?&])dl=\d/, '$1dl=1') : u + (u.indexOf('?') >= 0 ? '&' : '?') + 'dl=1';
+      const r = _buscarUrl_(u, { followRedirects: true });
+      blob = r.getBlob();
+      const cd = String((r.getAllHeaders() || {})['Content-Disposition'] || (r.getAllHeaders() || {})['content-disposition'] || '');
+      const m = cd.match(/filename\*=UTF-8''([^;]+)/i) || cd.match(/filename="?([^";]+)"?/i);
+      nome = m ? decodeURIComponent(m[1]) : decodeURIComponent((u.split('?')[0].split('/').pop()) || '');
+      if (/text\/html/i.test(blob.getContentType() || '') && !/\.html?$/i.test(nome)) return { ok: false, erro: 'O link abriu uma página, não o arquivo. Confira se é um link de compartilhamento do arquivo.' };
+    } else {
+      return { ok: false, erro: 'Use um link do Dropbox ou do Google Drive.' };
+    }
+    const bytes = blob.getBytes();
+    if (!bytes.length) return { ok: false, erro: 'O arquivo do link veio vazio.' };
+    if (bytes.length > LIMITE) return { ok: false, erro: 'Arquivo grande demais (' + Math.round(bytes.length / 1048576) + ' MB). Use o .csv compactado (.gz).' };
+    _logAcao_(SpreadsheetApp.openById(CONFIG.ID_BASE), sessao.email, 'Relatório por link', nome, 'OK', bytes.length + ' bytes • ' + host);
+    return { ok: true, nome: nome || 'arquivo', tamanho: bytes.length, base64: Utilities.base64Encode(bytes) };
+  } catch (e) {
+    return { ok: false, erro: 'Falha ao baixar o link: ' + (e && e.message ? e.message : e) };
+  }
+}
+
 function _letraColuna_(n) {
   let s = '';
   while (n > 0) { const r = (n - 1) % 26; s = String.fromCharCode(65 + r) + s; n = Math.floor((n - 1) / 26); }

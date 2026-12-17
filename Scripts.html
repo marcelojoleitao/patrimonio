@@ -44,7 +44,7 @@ window.addEventListener('error', function (ev) {
 
 
 /* ---------- Estado ---------- */
-const VERSAO_APP = '1.1.1';
+const VERSAO_APP = '1.2.0';
 const CHAVE_TOKEN = 'patrimonio_prf_token';
 const CHAVE_COLS = 'patrimonio_colunas';
 const CHAVE_FILTROS_OCULTOS = 'patrimonio_filtros_ocultos';
@@ -56,7 +56,8 @@ const ESTADO = {
   filtros: {}, busca: '', ramo: null, mostrarOcultos: false,
   base: [], filtrado: [], porDim: {},
   ordem: { col: 'tomb', dir: 1 },
-  importacao: {}
+  importacao: {},
+  arquivoLink: {}
 };
 /* ============================================================
    COMPONENTES E FORMATAÇÃO (padrão)
@@ -1026,6 +1027,11 @@ function renderAtualizar() {
         <button class="btn amarelo" id="imp-ler-${r.id}">Ler e conferir</button>
         <span class="cartao-dica">arquivo esperado: ${r.arquivo}</span>
       </div>
+      ${r.id === 'Unidades' ? '' : `<div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:6px">
+        <input type="text" id="imp-link-${r.id}" class="entrada" style="flex:1; min-width:260px; font-size:12px" placeholder="…ou cole um link do Dropbox ou do Google Drive">
+        <button class="btn" id="imp-buscar-${r.id}">Buscar pelo link</button>
+        <span class="cartao-dica" id="imp-linkinfo-${r.id}"></span>
+      </div>`}
       <div id="imp-saida-${r.id}" style="margin-top:10px"></div>
     </div>`;
   }).join('');
@@ -1034,7 +1040,31 @@ function renderAtualizar() {
     <div>${cartao('Atualizar a base com os relatórios do SIPAC', `<div class="cartao-dica" style="font-size:13px; margin-bottom:12px">São <b>3 arquivos</b>, importados na ordem abaixo. Cada um é lido e conferido aqui no navegador; nada é gravado antes de você ver o resumo e confirmar. Os bens são enviados em lotes de poucos segundos cada (sem risco de tempo esgotado).</div>` + cartoes, '', true)}</div>
     <div>${cartao('Últimas importações', `<div class="tabela-rol" style="max-height:70vh"><table class="tabela"><thead><tr><th>Quando</th><th>Tipo</th><th>Arquivo</th><th>Linhas</th><th>Novos</th><th>Saíram</th><th>Alter.</th><th>Situação</th><th>Quem</th></tr></thead><tbody>${hist || '<tr><td colspan="9"><div class="vazio">Nenhuma ainda.</div></td></tr>'}</tbody></table></div>` +
       (ESTADO.dados.meta.urlBase ? `<div class="cartao-dica" style="margin-top:8px"><a href="${escAttr(ESTADO.dados.meta.urlBase)}" target="_blank" rel="noopener">Abrir a planilha base</a></div>` : ''), '')}</div></div>`);
-  RELATORIOS.forEach(r => ouvir('imp-ler-' + r.id, 'click', () => lerRelatorio(r.id)));
+  RELATORIOS.forEach(r => {
+    ouvir('imp-ler-' + r.id, 'click', () => lerRelatorio(r.id));
+    if (r.id === 'Unidades') return;
+    ouvir('imp-buscar-' + r.id, 'click', () => buscarPorLink(r.id));
+    ouvir('imp-arq-' + r.id, 'change', () => { delete ESTADO.arquivoLink[r.id]; htm('imp-linkinfo-' + r.id, ''); });
+  });
+}
+
+/** Baixa o relatório pelo servidor (link do Dropbox/Drive) e lê como se o arquivo tivesse sido escolhido. */
+async function buscarPorLink(tipo) {
+  const url = val('imp-link-' + tipo).trim(), b = el('imp-buscar-' + tipo);
+  if (!url) { toast('Cole o link primeiro.'); return; }
+  if (b) { b.disabled = true; b.textContent = 'Baixando…'; }
+  htm('imp-linkinfo-' + tipo, '');
+  try {
+    const r = await comRetentativa(() => chamar('baixarArquivoLink', url), 1);
+    const bin = atob(r.base64), bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    ESTADO.arquivoLink[tipo] = new File([bytes], r.nome, { type: 'application/octet-stream' });
+    const inp = el('imp-arq-' + tipo); if (inp) inp.value = '';
+    htm('imp-linkinfo-' + tipo, 'do link: <b>' + esc(r.nome) + '</b> (' + fmtInt(Math.round(r.tamanho / 1024)) + ' KB)');
+    await lerRelatorio(tipo);
+  } catch (e) {
+    htm('imp-linkinfo-' + tipo, '<span class="chip-falta">' + esc(e && e.message ? e.message : e) + '</span>');
+  } finally { if (b) { b.disabled = false; b.textContent = 'Buscar pelo link'; } }
 }
 
 /** Lê texto UTF-8; aceita também o arquivo compactado (.gz), descompactado aqui no navegador. */
@@ -1048,7 +1078,7 @@ function lerArquivoTexto(arq) {
 function lerArquivoBuffer(arq) { return arq.arrayBuffer ? arq.arrayBuffer() : new Promise((ok, f) => { const fr = new FileReader(); fr.onload = () => ok(fr.result); fr.onerror = f; fr.readAsArrayBuffer(arq); }); }
 
 async function lerRelatorio(tipo) {
-  const saida = 'imp-saida-' + tipo, inp = el('imp-arq-' + tipo), arq = inp && inp.files && inp.files[0];
+  const saida = 'imp-saida-' + tipo, inp = el('imp-arq-' + tipo), arq = (inp && inp.files && inp.files[0]) || ESTADO.arquivoLink[tipo];
   htm(saida, '<div class="vazio">Lendo…</div>');
   try {
     if (tipo === 'Unidades') {
