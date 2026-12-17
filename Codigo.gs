@@ -19,7 +19,7 @@
  */
 
 /** Versão deste arquivo — o versionar.sh mantém igual à da interface. */
-const CODIGO_VERSAO = '1.3.0';
+const CODIGO_VERSAO = '1.3.1';
 
 const _PROPS_ = PropertiesService.getScriptProperties();
 
@@ -66,6 +66,10 @@ const CONFIG = {
   TENTATIVAS_MAX: 5,          // erros de senha seguidos até travar
   TRAVA_MIN: 15,              // minutos de trava
   SENHA_MIN: 8,
+  // Envio automático de e-mail: o domínio prf.gov.br rejeita (DMARC) e-mail enviado pelo Apps Script.
+  // Desligado: o link aparece para o administrador repassar (Gmail/WhatsApp). Para religar, se a TI
+  // autorizar o Google no domínio: Propriedade do script ENVIAR_EMAIL = sim.
+  ENVIAR_EMAIL: (_PROPS_.getProperty('ENVIAR_EMAIL') || '').toLowerCase() === 'sim',
 
   CACHE_SEG: 300,
   FUSO: 'America/Fortaleza'
@@ -266,6 +270,7 @@ function definirSenha(codigo, senha) {
 
 /** "Esqueci minha senha": responde sempre igual (não revela quem tem cadastro). */
 function esqueciSenha(email) {
+  if (!CONFIG.ENVIAR_EMAIL) return { ok: true, msg: 'Peça um novo link ao administrador do sistema (NULOG-CE). Ele gera o link e envia para você pelo Gmail ou WhatsApp.' };
   const resposta = { ok: true, msg: 'Se este e-mail tiver acesso ao sistema, você vai receber um link para criar uma nova senha (válido por ' + CONFIG.REDEFINIR_MIN + ' min). Confira também o spam.' };
   email = _limparEmail_(email);
   if (!email || email.indexOf('@') < 1) return { ok: false, erro: 'Informe o seu e-mail funcional.' };
@@ -311,10 +316,14 @@ function convidarUsuario(token, email, perfil) {
     let u = U.porEmail[email];
     if (!u) u = _novoUsuario_(U, { email: email, nome: sgp.nome, lotacao: sgp.lotacao, perfil: perfil, convidadoPor: p.sessao.email });
     else _gravarUsuario_(U, u, { 'Nome': sgp.nome, 'Lotação': sgp.lotacao, 'Perfil': perfil, 'Situação': u.senha ? u.situacao : 'Convidado', 'Convidado Em': _agoraTxt_(), 'Convidado Por': p.sessao.email });
-    const codigo = _novoLink_(U, u, u.senha ? 'redefinir' : 'convite', CONFIG.CONVITE_HORAS * 3600000);
-    _enviarEmailLink_(u, codigo, u.senha ? 'redefinir' : 'convite');
-    _logAcao_(U.ss, p.sessao.email, 'Convite enviado', email, 'OK', perfil);
-    return { ok: true, msg: 'Convite enviado para ' + email + ' (' + sgp.nome + ').' };
+    const tipo = u.senha ? 'redefinir' : 'convite';
+    const codigo = _novoLink_(U, u, tipo, CONFIG.CONVITE_HORAS * 3600000);
+    let enviado = false, falhaEnvio = '';
+    if (CONFIG.ENVIAR_EMAIL) { try { _enviarEmailLink_(u, codigo, tipo); enviado = true; } catch (e) { falhaEnvio = String(e.message || e); } }
+    _logAcao_(U.ss, p.sessao.email, tipo === 'convite' ? 'Convite gerado' : 'Link de nova senha gerado', email, 'OK', perfil + (enviado ? ' • e-mail enviado' : ' • link entregue ao administrador'));
+    const txt = _textoLink_(u, codigo, tipo);
+    return { ok: true, email: email, nome: sgp.nome, tipo: tipo, enviado: enviado, falhaEnvio: falhaEnvio, link: txt.url, assunto: txt.assunto, texto: txt.texto,
+      msg: (enviado ? 'E-mail enviado para ' : 'Link gerado para ') + sgp.nome + '.' };
   } catch (e) { return { ok: false, erro: 'Falha ao convidar: ' + (e.message || e) }; }
   finally { if (lock) lock.releaseLock(); }
 }
@@ -354,8 +363,9 @@ function convidarAdministrador() {
   if (!u) u = _novoUsuario_(U, { email: email, nome: sgp.nome, lotacao: sgp.lotacao, perfil: 'Administrador', convidadoPor: 'instalação' });
   const tipo = u.senha ? 'redefinir' : 'convite';
   const codigo = _novoLink_(U, u, tipo, CONFIG.CONVITE_HORAS * 3600000);
-  _enviarEmailLink_(u, codigo, tipo);
-  Logger.log('Link enviado para ' + email + '. Abra o e-mail e crie a sua senha.');
+  if (CONFIG.ENVIAR_EMAIL) { _enviarEmailLink_(u, codigo, tipo); Logger.log('Link enviado por e-mail para ' + email + '.'); }
+  Logger.log('Abra este link no navegador (conta @prf.gov.br) para criar a sua senha — vale ' + CONFIG.CONVITE_HORAS + ' h e só uma vez:');
+  Logger.log(_textoLink_(u, codigo, tipo).url);
 }
 
 /* ---------- Apoio ---------- */
@@ -403,6 +413,20 @@ function _usuarioPorLink_(U, codigo) {
   if (codigo.length < 40) return null;
   const h = _hashLink_(codigo);
   return U.lista.find(u => u.linkHash && u.linkHash === h) || null;
+}
+
+/** Link + mensagem pronta para o administrador repassar (Gmail/WhatsApp). */
+function _textoLink_(u, codigo, tipo) {
+  const url = CONFIG.URL_APP + '?' + (tipo === 'convite' ? 'convite' : 'redefinir') + '=' + codigo;
+  const convite = tipo === 'convite';
+  const validade = convite ? CONFIG.CONVITE_HORAS + ' horas' : CONFIG.REDEFINIR_MIN + ' minutos';
+  const nome = String(u.nome || '').split(' ')[0] || '';
+  const assunto = convite ? 'Acesso ao sistema ' + CONFIG.NOME_CURTO + ' — ' + CONFIG.SUBTITULO : 'Nova senha — sistema ' + CONFIG.NOME_CURTO;
+  const texto = 'Olá, ' + nome + '.\n\n' +
+    (convite ? 'Você recebeu acesso ao sistema ' + CONFIG.NOME_CURTO + ' (' + CONFIG.SUBTITULO + '). Para concluir o cadastro, abra o link abaixo e crie a sua senha:'
+             : 'Segue o link para criar uma nova senha no sistema ' + CONFIG.NOME_CURTO + ':') +
+    '\n\n' + url + '\n\nO link vale por ' + (convite ? CONFIG.CONVITE_HORAS + ' horas' : CONFIG.CONVITE_HORAS + ' horas') + ' e só pode ser usado uma vez. Abra no navegador com a sua conta @prf.gov.br. Não repasse este link.';
+  return { url: url, assunto: assunto, texto: texto, validade: validade };
 }
 
 function _enviarEmailLink_(u, codigo, tipo) {
