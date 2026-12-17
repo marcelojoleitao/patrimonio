@@ -46,7 +46,7 @@ window.addEventListener('error', function (ev) {
 
 
 /* ---------- Estado ---------- */
-const VERSAO_APP = '1.3.5';
+const VERSAO_APP = '1.3.6';
 const CHAVE_TOKEN = 'patrimonio_prf_token';
 const CHAVE_COLS = 'patrimonio_colunas';
 const CHAVE_FILTROS_OCULTOS = 'patrimonio_filtros_ocultos';
@@ -947,8 +947,8 @@ function renderEstrutura() {
   if (!ESTADO.raiz) { htm('estrutura-conteudo', cartao('Estrutura', '<div class="vazio">Importe a hierarquia de unidades na aba Atualizar.</div>', '', true)); return; }
   const T = totaisArvore();
   const mostra = x => ESTADO.mostrarOcultos || x.visivel;
-  // Botões da barra (só mudam a árvore): ocultar DESATIVAR e ocultar sem bens.
-  // Um item só some se nada abaixo dele precisar continuar aparecendo.
+  // Botões da barra (só mudam a árvore): ocultar DESATIVAR vazias e ocultar sem bens.
+  // Regra: nunca esconde item com bens; e só esconde se nada abaixo dele continuar aparecendo.
   const ocD = lerGuardado(CHAVE_ARV_DESAT) === '1', ocZ = lerGuardado(CHAVE_ARV_ZERO) === '1';
   const semLocDe = nome => ESTADO.bens.filter(b => b.unid === nome && !b.locCod && (ESTADO.mostrarOcultos || b.vis)).length;
   const memL = new Map(), memU = new Map();
@@ -957,7 +957,7 @@ function renderEstrutura() {
     const l = ESTADO.L.get(cod); let r = false;
     if (l && mostra(l)) {
       const n = T.tL.get(cod) || 0;
-      const some = (ocZ && n === 0) || (ocD && ehDesativar(l.nome));
+      const some = n === 0 && (ocZ || (ocD && ehDesativar(l.nome)));   // nunca esconde o que tem bens
       r = !some || l.filhos.some(ficaL);
     }
     memL.set(cod, r); return r;
@@ -967,7 +967,7 @@ function renderEstrutura() {
     const u = ESTADO.U.get(nome); let r = false;
     if (u && mostra(u)) {
       const n = T.tU.get(nome) || 0;
-      const some = nome !== ESTADO.raiz && ((ocZ && n === 0 && !semLocDe(nome)) || (ocD && ehDesativar(nome)));
+      const some = nome !== ESTADO.raiz && n === 0 && !semLocDe(nome) && (ocZ || (ocD && ehDesativar(nome)));   // nunca esconde o que tem bens
       r = !some || u.filhos.some(ficaU) || u.locs.some(ficaL);
     }
     memU.set(nome, r); return r;
@@ -1003,8 +1003,8 @@ function renderEstrutura() {
   htm('estrutura-conteudo', `<div class="cartao largo">
       <div class="cartao-cab"><h3>Unidades › localidades › sublocalidades</h3><small>número = bens (inclui o que está abaixo) • clique num nome para ver os bens</small></div>
       <div style="margin-bottom:8px; display:flex; gap:6px; flex-wrap:wrap; align-items:center"><button class="btn claro" id="arv-abrir">Abrir tudo</button> <button class="btn claro" id="arv-fechar">Fechar tudo</button>
-        ${btnAlt('arv-desat', ocD, 'Ocultar DESATIVAR', 'Esconde da árvore o que está marcado DESATIVAR/INATIVO no SIPAC (mantém se houver algo ativo com bens dentro)')}
-        ${btnAlt('arv-zero', ocZ, 'Ocultar sem bens', 'Esconde da árvore unidades e localidades com 0 bens (mantém se houver algo com bens dentro)')}
+        ${btnAlt('arv-desat', ocD, 'Ocultar DESATIVAR sem bens', 'Esconde da árvore o que está marcado DESATIVAR/INATIVO e tem 0 bens. O que tem bens continua aparecendo.')}
+        ${btnAlt('arv-zero', ocZ, 'Ocultar tudo sem bens', 'Esconde da árvore qualquer unidade ou localidade com 0 bens (inclui as DESATIVAR vazias). Uma localidade vazia com sublocalidade com bens continua.')}
         ${(ocD || ocZ) && nEscondidas ? `<span class="cartao-dica">${fmtInt(nEscondidas)} item(ns) escondido(s) pelos botões.</span>` : ''}
         <span class="cartao-dica">${nOcultas ? `<b>${fmtInt(nOcultas)}</b> unidade(s)/localidade(s) oculta(s) — ` : ''}${ESTADO.mostrarOcultos
           ? 'mostrando também as ocultas (com a etiqueta "não exibida" e o botão <b>reexibir</b>). <a href="#" id="ocu-ver">esconder as ocultas</a>'
