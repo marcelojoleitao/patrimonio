@@ -1,22 +1,27 @@
 /**
  * ============================================================
- *  SISTEMA PRF — 16ª SPRF/CE  (modelo: padrão Painel da Frota)
+ *  PATRIMÔNIO — 16ª SPRF/CE  (padrão Sistemas PRF / Painel da Frota)
  *
  *  Este arquivo é o SERVIDOR. Ele é o único que precisa ser
  *  colado no editor do Apps Script + Implantar → Nova versão.
  *  App/Login/Estilos/Scripts.html vêm do GitHub sozinhos.
  *
- *  O que trocar ao criar um sistema novo:
- *    1. CONFIG (título, planilha, abas, administradores)
- *    2. carregarDados() — o que o sistema mostra
- *    3. As ações do sistema (modelo: exemploAnotar)
- *  O resto (entrada, login, sessão, log, utilitários) é o
- *  padrão comum e não deve ser alterado em um sistema só.
+ *  Primeira vez: rode instalarPatrimonio() no editor. Ela cria a
+ *  pasta "App Patrimônio" e a planilha base, e guarda os IDs nas
+ *  Propriedades do script (ID_BASE, ID_PASTA).
+ *
+ *  Fonte dos dados: 3 relatórios do SIPAC, importados pela aba
+ *  "Atualizar" do próprio sistema (administrador):
+ *    1. Consulta Geral de Bens (Planilha .csv)  → aba Bens
+ *    2. Localidades (Planilha .xls)             → aba Localidades
+ *    3. Hierarquia Orçamentária de Unidades     → aba Unidades
  * ============================================================
  */
 
 /** Versão deste arquivo — o versionar.sh mantém igual à da interface. */
-const CODIGO_VERSAO = '1.0.0';
+const CODIGO_VERSAO = '1.1.0';
+
+const _PROPS_ = PropertiesService.getScriptProperties();
 
 const CONFIG = {
   // ---- Identificação (aparece no login, no topo e na aba do navegador)
@@ -24,11 +29,24 @@ const CONFIG = {
   NOME_CURTO: 'Patrimônio',
   SUBTITULO: '16ª Superintendência — Ceará',
 
-  // ---- Base de dados do sistema (planilha na conta do painel ou compartilhada como Editor)
-  ID_BASE:   'ID-DA-PLANILHA-DO-SISTEMA',
-  ABA_DADOS: 'Dados',            // aba de exemplo lida por carregarDados (cabeçalho na linha 1)
-  COL_CHAVE: 'ID',               // nome da coluna que identifica cada registro
-  ABA_LOG:   'LogAcoes',
+  // ---- Base de dados (criada por instalarPatrimonio(); IDs nas Propriedades do script)
+  ID_BASE:  _PROPS_.getProperty('ID_BASE') || '',
+  ID_PASTA: _PROPS_.getProperty('ID_PASTA') || '',
+  NOME_PASTA: 'App Patrimônio',
+  NOME_BASE:  'Patrimônio 16ª SPRF - Base de Dados',
+  NOME_CACHE: 'cache_bens_patrimonio.json',
+
+  ABA_BENS: 'Bens',
+  ABA_UNID: 'Unidades',
+  ABA_LOC: 'Localidades',
+  ABA_GRUPOS: 'Grupos',
+  ABA_CFG_UNID: 'ConfigUnidades',
+  ABA_CFG_LOC: 'ConfigLocalidades',
+  ABA_IMP: 'Importacoes',
+  ABA_HIST: 'Historico',
+  ABA_LOG: 'LogAcoes',
+
+  LOTE_MAX: 2500,          // linhas por chamada na importação (cada chamada fica em poucos segundos)
 
   // ---- Login (comum a todos os sistemas: planilha Efetivo SPRF-CE, aba SGP)
   ID_LOGIN:        '1hjw3_XM7qglPGBabhQeba8KGhK2p-MR1l9rtzVEGG_k',
@@ -40,9 +58,38 @@ const CONFIG = {
   ADMINS: ['marcelo.leitao@prf.gov.br'],
   SESSAO_SEG: 6 * 3600,
 
-  CACHE_SEG: 300,       // cache dos dados no servidor (0 = sem cache)
+  CACHE_SEG: 300,
   FUSO: 'America/Fortaleza'
 };
+
+/** Colunas da aba Bens (ordem fixa; o navegador monta as linhas nesta ordem). */
+const COLS_BENS = ['Tombamento', 'Bem de Terceiro', 'Denominação', 'Código Material', 'Grupo', 'Marca', 'Modelo', 'Nº de Série',
+  'Estado', 'Status', 'UG Tombamento', 'Unidade Responsável', 'Localidade Código', 'Localidade', 'Responsável Localidade',
+  'Detentor', 'Lotação Detentor', 'Data Tombamento', 'Data Garantia', 'Valor Entrada', 'Valor', 'Nota Fiscal', 'Empenho',
+  'Termo', 'Fornecedor', 'Finalidade', 'Depreciável', 'Vida Útil', 'Observação', 'Descritores', 'Atualizado Em'];
+const COLS_UNID = ['Código', 'Unidade', 'Responsável', 'Hierarquia'];
+const COLS_LOC = ['Código', 'Localidade', 'Unidade Responsável', 'Código Unidade', 'Responsável', 'Matrícula', 'Início Vigência', 'Término Vigência'];
+const COLS_GRUPOS = ['Código', 'Grupo'];
+const COLS_CFG_UNID = ['Unidade', 'Código', 'Exibir', 'Unidade Mãe', 'Observação', 'Alterado Em', 'Alterado Por'];
+const COLS_CFG_LOC = ['Código', 'Localidade', 'Exibir', 'Localidade Mãe', 'Unidade', 'Observação', 'Alterado Em', 'Alterado Por'];
+const COLS_IMP = ['Data/Hora', 'Usuário', 'Tipo', 'Arquivo', 'Linhas', 'Novos', 'Saíram', 'Alterados', 'Situação', 'Detalhe'];
+const COLS_HIST = ['Data Importação', 'Tombamento', 'Campo', 'Antes', 'Depois'];
+
+/** Grupos de material (4 primeiros dígitos do Código Material) — tirados do Inventário do SIPAC. */
+const GRUPOS_PADRAO = [
+  ['3993', 'AQUISIÇÃO DE SOFTWARE'], ['5202', 'AERONAVES'], ['5204', 'APARELHOS DE MEDICAO E ORIENTACAO'],
+  ['5206', 'APARELHOS E EQUIPAMENTOS DE COMUNICACAO'], ['5208', 'APARELHOS, EQUIP. E UTENS. MED., ODONT., LABOR. E HOSP.'],
+  ['5210', 'APARELHOS E EQUIP. PARA ESPORTES E DIVERSOES'], ['5212', 'APARELHOS E UTENSILIOS DOMESTICOS'], ['5214', 'ARMAMENTOS'],
+  ['5222', 'EQUIPAMENTOS DE MANOBRAS E PATRULHAMENTO'], ['5224', 'EQUIPAMENTO DE PROTECAO, SEGURANCA E SOCORRO'],
+  ['5228', 'MAQUINAS E EQUIPAM. DE NATUREZA INDUSTRIAL'], ['5230', 'MAQUINAS E EQUIPAMENTOS ENERGETICOS'],
+  ['5232', 'MAQUINAS E EQUIPAMENTOS GRAFICOS'], ['5233', 'EQUIPAMENTOS PARA AUDIO, VIDEO E FOTO'],
+  ['5234', 'MAQUINAS, UTENSILIOS E EQUIPAMENTOS DIVERSOS'], ['5235', 'EQUIPAMENTOS DE PROCESSAMENTOS DE DADOS'],
+  ['5236', 'MAQUINAS, INSTALACOES E UTENS. DE ESCRITORIO'], ['5238', 'MAQUINAS, FERRAMENTAS E UTENSILIOS DE OFICINA'],
+  ['5239', 'EQUIPAMENTOS HIDRAULICOS E ELETRICOS'], ['5240', 'MAQ. EQUIP. UTENSILIOS AGRIC./AGROP. E RODOVIARIOS'],
+  ['5242', 'MOBILIARIO EM GERAL'], ['5246', 'SEMOVENTES E EQUIPAMENTOS DE MONTARIA'], ['5248', 'VEICULOS DIVERSOS'],
+  ['5251', 'PECAS NAO INCORPORAVEIS A IMOVEIS'], ['5252', 'VEICULOS DE TRACAO MECANICA'],
+  ['5254', 'EQUIPAMENTOS, PECAS E ASSESSORIOS AERONAUTICOS'], ['5287', 'MATERIAL DE CONSUMO DE USO DURADOURO']
+];
 
 /* ------------------------------------------------------------ */
 /*  ENTRADA DO WEB APP (padrão — não alterar)                     */
@@ -222,67 +269,356 @@ function obterLogAcoes(token, quantidade) {
 }
 
 /* ------------------------------------------------------------ */
-/*  DADOS DO SISTEMA (← aqui começa o que é próprio de cada um)    */
+/*  INSTALAÇÃO (rodar uma vez no editor)                          */
 /* ------------------------------------------------------------ */
 
 /**
- * Carga inicial: o navegador chama uma vez após o login (e no ⟳).
- * Lê a aba de dados PELO NOME DAS COLUNAS e devolve tudo o que a tela precisa.
- * Dados restritos: só incluir no retorno se sessao.admin.
+ * Cria (ou confere) a pasta "App Patrimônio" e a planilha base.
+ * A pasta fica ao lado da pasta "App Frota" (se existir); senão, em Meu Drive.
+ * Pode rodar de novo sem medo: só cria o que estiver faltando.
+ */
+function instalarPatrimonio() {
+  let pasta = null;
+  const idPasta = _PROPS_.getProperty('ID_PASTA');
+  if (idPasta) { try { pasta = DriveApp.getFolderById(idPasta); } catch (e) { pasta = null; } }
+  if (!pasta) {
+    let pai = DriveApp.getRootFolder();
+    const irmas = DriveApp.searchFolders("title contains 'App' and trashed = false");
+    while (irmas.hasNext()) {
+      const f = irmas.next();
+      if (/^app\s*frota/i.test(f.getName())) { const ps = f.getParents(); if (ps.hasNext()) pai = ps.next(); break; }
+    }
+    const existentes = pai.getFoldersByName(CONFIG.NOME_PASTA);
+    pasta = existentes.hasNext() ? existentes.next() : pai.createFolder(CONFIG.NOME_PASTA);
+    _PROPS_.setProperty('ID_PASTA', pasta.getId());
+  }
+  let ss = null;
+  const idBase = _PROPS_.getProperty('ID_BASE');
+  if (idBase) { try { ss = SpreadsheetApp.openById(idBase); } catch (e) { ss = null; } }
+  if (!ss) {
+    const arqs = pasta.getFilesByName(CONFIG.NOME_BASE);
+    if (arqs.hasNext()) ss = SpreadsheetApp.openById(arqs.next().getId());
+    else {
+      ss = SpreadsheetApp.create(CONFIG.NOME_BASE);
+      DriveApp.getFileById(ss.getId()).moveTo(pasta);
+    }
+    _PROPS_.setProperty('ID_BASE', ss.getId());
+  }
+  const abas = [[CONFIG.ABA_BENS, COLS_BENS], [CONFIG.ABA_UNID, COLS_UNID], [CONFIG.ABA_LOC, COLS_LOC], [CONFIG.ABA_GRUPOS, COLS_GRUPOS],
+    [CONFIG.ABA_CFG_UNID, COLS_CFG_UNID], [CONFIG.ABA_CFG_LOC, COLS_CFG_LOC], [CONFIG.ABA_IMP, COLS_IMP], [CONFIG.ABA_HIST, COLS_HIST],
+    [CONFIG.ABA_LOG, ['Data/Hora', 'Usuário', 'Ação', 'Chave', 'Resultado', 'Detalhe']]];
+  abas.forEach(par => _garantirAba_(ss, par[0], par[1]));
+  const g = ss.getSheetByName(CONFIG.ABA_GRUPOS);
+  if (g.getLastRow() < 2) g.getRange(2, 1, GRUPOS_PADRAO.length, 2).setNumberFormat('@').setValues(GRUPOS_PADRAO);
+  const sobra = ss.getSheetByName('Página1') || ss.getSheetByName('Sheet1') || ss.getSheetByName('Planilha1');
+  if (sobra && ss.getSheets().length > 1) ss.deleteSheet(sobra);
+  Logger.log('Pasta: ' + pasta.getUrl());
+  Logger.log('Planilha base: ' + ss.getUrl());
+  Logger.log('Pronto. Abra o sistema e importe os relatórios na aba "Atualizar".');
+}
+
+function _garantirAba_(ss, nome, colunas) {
+  let aba = ss.getSheetByName(nome);
+  if (!aba) aba = ss.insertSheet(nome);
+  if (aba.getLastRow() < 1 || !String(aba.getRange(1, 1).getValue()).trim()) {
+    aba.getRange(1, 1, 1, colunas.length).setValues([colunas]).setFontWeight('bold').setBackground('#0B2C5C').setFontColor('#FFFFFF');
+    aba.setFrozenRows(1);
+  }
+  return aba;
+}
+
+function _base_() {
+  if (!CONFIG.ID_BASE) throw new Error('A base ainda não foi criada. No editor do Apps Script, rode a função instalarPatrimonio() uma vez.');
+  try { return SpreadsheetApp.openById(CONFIG.ID_BASE); }
+  catch (e) { throw new Error('Não consegui abrir a planilha base (ID_BASE). A conta que implantou o sistema precisa ser dona ou Editor dela. Detalhe: ' + e.message); }
+}
+
+/* ------------------------------------------------------------ */
+/*  CARGA DOS DADOS                                               */
+/* ------------------------------------------------------------ */
+
+/**
+ * Carga inicial. Os bens vêm de um arquivo compacto no Drive (refeito a cada
+ * importação); se ele não existir, é montado da aba Bens na hora.
+ * As tabelas pequenas (unidades, localidades, grupos, configurações) são lidas sempre.
  */
 function carregarDados(token, forcar) {
   const sessao = _sessao_(token);
   if (!sessao) return { expirado: true };
   try {
-    const chave = 'dados_v1';
-    const cache = CacheService.getScriptCache();
-    let payload = null;
-    if (!forcar && CONFIG.CACHE_SEG > 0) { const c = cache.get(chave); if (c) { payload = JSON.parse(c); payload.meta.doCache = true; } }
-    if (!payload) {
-      const ss = SpreadsheetApp.openById(CONFIG.ID_BASE);
-      const tab = _lerAba_(ss, CONFIG.ABA_DADOS);
-      payload = {
-        meta: { atualizadoEm: Utilities.formatDate(new Date(), CONFIG.FUSO, 'dd/MM/yyyy HH:mm'), versaoCodigo: CODIGO_VERSAO, doCache: false },
-        colunas: tab.colunas,
-        registros: tab.registros
-      };
-      try { const j = JSON.stringify(payload); if (CONFIG.CACHE_SEG > 0 && j.length < 95000) cache.put(chave, j, CONFIG.CACHE_SEG); } catch (e) {}
-    }
-    payload.usuario = { email: sessao.email, nome: sessao.nome, lotacao: sessao.lotacao, admin: sessao.admin };
-    return payload;
+    const ss = _base_();
+    let compacto = forcar ? null : _lerCache_();
+    if (!compacto) compacto = _gravarCache_(ss);
+    const leiaLinhas = (nome, cols) => {
+      const aba = ss.getSheetByName(nome); if (!aba || aba.getLastRow() < 2) return [];
+      return aba.getRange(2, 1, aba.getLastRow() - 1, cols.length).getValues().map(l => l.map(_txt_));
+    };
+    const imps = leiaLinhas(CONFIG.ABA_IMP, COLS_IMP);
+    const ultima = {};
+    imps.forEach(l => { if (l[8] === 'OK') ultima[l[2]] = { quando: l[0], quem: l[1], arquivo: l[3], linhas: l[4] }; });
+    return {
+      meta: { atualizadoEm: Utilities.formatDate(new Date(), CONFIG.FUSO, 'dd/MM/yyyy HH:mm'), versaoCodigo: CODIGO_VERSAO, doCache: false,
+              cacheGerado: compacto.gerado || '', urlBase: sessao.admin ? ss.getUrl() : '' },
+      bens: compacto,
+      unidades: leiaLinhas(CONFIG.ABA_UNID, COLS_UNID),
+      localidades: leiaLinhas(CONFIG.ABA_LOC, COLS_LOC),
+      grupos: leiaLinhas(CONFIG.ABA_GRUPOS, COLS_GRUPOS),
+      cfgUnid: leiaLinhas(CONFIG.ABA_CFG_UNID, COLS_CFG_UNID),
+      cfgLoc: leiaLinhas(CONFIG.ABA_CFG_LOC, COLS_CFG_LOC),
+      ultimaImportacao: ultima,
+      importacoes: sessao.admin ? imps.slice(-30).reverse() : [],
+      usuario: { email: sessao.email, nome: sessao.nome, lotacao: sessao.lotacao, admin: sessao.admin }
+    };
   } catch (e) { return { erro: String(e.message || e) }; }
 }
 
-/**
- * MODELO DE AÇÃO QUE GRAVA: acrescenta uma anotação ao registro.
- * Padrão: _prepararAcao_ → validar → gravar → _logAcao_ → {ok, ...}.
- */
-function exemploAnotar(token, chave, texto) {
+/** Campos que vão para o navegador na carga (o resto vem pela ficha). Os textos repetidos viram índice num dicionário. */
+const CAMPOS_COMPACTOS = [
+  ['Tombamento', 'txt'], ['Bem de Terceiro', 'txt'], ['Denominação', 'txt'], ['Código Material', 'txt'], ['Marca', 'dic'],
+  ['Modelo', 'txt'], ['Nº de Série', 'txt'], ['Estado', 'dic'], ['Status', 'dic'], ['UG Tombamento', 'dic'],
+  ['Unidade Responsável', 'dic'], ['Localidade Código', 'dic'], ['Localidade', 'dic'], ['Responsável Localidade', 'dic'],
+  ['Detentor', 'dic'], ['Lotação Detentor', 'dic'], ['Data Tombamento', 'txt'], ['Valor Entrada', 'num'], ['Valor', 'num'],
+  ['Termo', 'txt'], ['Fornecedor', 'dic']
+];
+
+function _montarCompacto_(ss) {
+  const aba = ss.getSheetByName(CONFIG.ABA_BENS);
+  if (!aba) throw new Error('Aba Bens não encontrada. Rode instalarPatrimonio().');
+  const n = aba.getLastRow();
+  const cab = n >= 1 ? aba.getRange(1, 1, 1, aba.getLastColumn()).getValues()[0].map(_normCab_) : [];
+  const idx = CAMPOS_COMPACTOS.map(c => cab.indexOf(_normCab_(c[0])));
+  const faltam = CAMPOS_COMPACTOS.filter((c, i) => idx[i] < 0).map(c => c[0]);
+  if (n >= 1 && faltam.length) throw new Error('Aba Bens sem as colunas: ' + faltam.join(', '));
+  const dic = {}, mapa = {};
+  CAMPOS_COMPACTOS.forEach(c => { if (c[1] === 'dic') { dic[c[0]] = []; mapa[c[0]] = {}; } });
+  const linhas = [];
+  if (n >= 2) {
+    const valores = aba.getRange(2, 1, n - 1, cab.length).getValues();
+    valores.forEach(l => {
+      if (!String(l[idx[0]] || '').trim()) return;
+      linhas.push(CAMPOS_COMPACTOS.map((c, i) => {
+        const v = l[idx[i]];
+        if (c[1] === 'num') { const x = _num_(v); return x === null ? null : Math.round(x * 100) / 100; }
+        const t = _txt_(v);
+        if (c[1] === 'dic') {
+          let k = mapa[c[0]][t];
+          if (k === undefined) { k = dic[c[0]].length; dic[c[0]].push(t); mapa[c[0]][t] = k; }
+          return k;
+        }
+        return t;
+      }));
+    });
+  }
+  return { gerado: Utilities.formatDate(new Date(), CONFIG.FUSO, 'dd/MM/yyyy HH:mm'), campos: CAMPOS_COMPACTOS.map(c => c[0]), tipos: CAMPOS_COMPACTOS.map(c => c[1]), dic: dic, linhas: linhas };
+}
+
+function _arquivoCache_(criar) {
+  const idCache = _PROPS_.getProperty('ID_CACHE');
+  if (idCache) { try { const f = DriveApp.getFileById(idCache); if (!f.isTrashed()) return f; } catch (e) {} }
+  if (!criar) return null;
+  const pasta = CONFIG.ID_PASTA ? DriveApp.getFolderById(CONFIG.ID_PASTA) : DriveApp.getRootFolder();
+  const f = pasta.createFile(CONFIG.NOME_CACHE, '{}', 'application/json');
+  _PROPS_.setProperty('ID_CACHE', f.getId());
+  return f;
+}
+
+function _lerCache_() {
+  try {
+    const f = _arquivoCache_(false); if (!f) return null;
+    const j = JSON.parse(f.getBlob().getDataAsString('UTF-8'));
+    return j && j.linhas ? j : null;
+  } catch (e) { Logger.log('Cache ilegível: ' + e); return null; }
+}
+
+function _gravarCache_(ss) {
+  const c = _montarCompacto_(ss);
+  try { _arquivoCache_(true).setContent(JSON.stringify(c)); } catch (e) { Logger.log('Cache não gravado: ' + e); }
+  return c;
+}
+
+/** Ficha completa de um bem (todas as colunas + histórico de mudanças). */
+function fichaBem(token, tombamento) {
+  const sessao = _sessao_(token);
+  if (!sessao) return { expirado: true };
+  try {
+    tombamento = String(tombamento || '').replace(/\D/g, '');
+    if (tombamento.length !== 10) return { ok: false, erro: 'Tombamento inválido.' };
+    const ss = _base_();
+    const aba = ss.getSheetByName(CONFIG.ABA_BENS);
+    const achado = aba.getRange(2, 1, Math.max(1, aba.getLastRow() - 1), 1).createTextFinder(tombamento).matchEntireCell(true).findNext();
+    if (!achado) return { ok: false, erro: 'Bem ' + tombamento + ' não está na base.' };
+    const cab = aba.getRange(1, 1, 1, aba.getLastColumn()).getValues()[0].map(v => String(v).trim());
+    const lin = aba.getRange(achado.getRow(), 1, 1, cab.length).getValues()[0];
+    const bem = {}; cab.forEach((c, i) => { if (c) bem[c] = _txt_(lin[i]); });
+    const hist = [];
+    const h = ss.getSheetByName(CONFIG.ABA_HIST);
+    if (h && h.getLastRow() > 1) {
+      h.getRange(2, 2, h.getLastRow() - 1, 1).createTextFinder(tombamento).matchEntireCell(true).findAll().slice(-80).forEach(r => {
+        const l = h.getRange(r.getRow(), 1, 1, COLS_HIST.length).getValues()[0].map(_txt_);
+        hist.push({ quando: l[0], campo: l[2], antes: l[3], depois: l[4] });
+      });
+    }
+    return { ok: true, bem: bem, historico: hist.reverse() };
+  } catch (e) { return { ok: false, erro: String(e.message || e) }; }
+}
+
+/* ------------------------------------------------------------ */
+/*  IMPORTAÇÃO (administrador)                                     */
+/*  Bens: iniciar → lotes → histórico → concluir (troca de aba).   */
+/*  Cada chamada fica em segundos: sem risco de tempo esgotado.    */
+/* ------------------------------------------------------------ */
+
+function _travar_() {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) throw new Error('Outra atualização está em andamento. Tente de novo em instantes.');
+  return lock;
+}
+
+function iniciarImportacaoBens(token, arquivo, total) {
+  const p = _prepararAcao_(token); if (p.erroPadrao) return p.erroPadrao;
+  let lock;
+  try {
+    lock = _travar_();
+    const ss = _base_();
+    ss.getSheets().forEach(a => { if (/^Bens_novo_/.test(a.getName())) ss.deleteSheet(a); });   // restos de tentativa anterior
+    const nome = 'Bens_novo_' + Utilities.formatDate(new Date(), CONFIG.FUSO, 'yyyyMMddHHmmss');
+    const aba = ss.insertSheet(nome);
+    const precisa = Math.max(1000, Number(total || 0) + 10);
+    if (aba.getMaxRows() < precisa) aba.insertRowsAfter(aba.getMaxRows(), precisa - aba.getMaxRows());
+    if (aba.getMaxColumns() < COLS_BENS.length) aba.insertColumnsAfter(aba.getMaxColumns(), COLS_BENS.length - aba.getMaxColumns());
+    aba.getRange(1, 1, 1, COLS_BENS.length).setValues([COLS_BENS]);
+    // tudo como texto (datas dd/mm/aaaa, códigos e nº de série longos não podem ser convertidos pelo Sheets);
+    // só Valor Entrada e Valor ficam numéricos
+    aba.getRange(2, 1, precisa - 1, COLS_BENS.length).setNumberFormat('@');
+    aba.getRange(2, COLS_BENS.indexOf('Valor Entrada') + 1, precisa - 1, 2).setNumberFormat('#,##0.00');
+    _logAcao_(ss, p.sessao.email, 'Importar bens — início', arquivo || '', 'OK', 'total previsto ' + total);
+    return { ok: true, aba: nome, lote: CONFIG.LOTE_MAX };
+  } catch (e) { return { ok: false, erro: String(e.message || e) }; }
+  finally { if (lock) lock.releaseLock(); }
+}
+
+function enviarLoteBens(token, nomeAba, inicio, linhas) {
   const p = _prepararAcao_(token); if (p.erroPadrao) return p.erroPadrao;
   try {
-    chave = String(chave || '').trim(); texto = String(texto || '').trim();
-    if (!chave || !texto) return { ok: false, erro: 'Informe o registro e o texto.' };
-    const aba = p.ss.getSheetByName(CONFIG.ABA_DADOS);
-    if (!aba) return { ok: false, erro: 'Aba ' + CONFIG.ABA_DADOS + ' não encontrada.' };
-    const cab = aba.getRange(1, 1, 1, aba.getLastColumn()).getValues()[0].map(_normCab_);
-    const iChave = cab.indexOf(_normCab_(CONFIG.COL_CHAVE)), iObs = cab.indexOf(_normCab_('Anotações'));
-    if (iChave < 0) return { ok: false, erro: 'Coluna "' + CONFIG.COL_CHAVE + '" não encontrada.' };
-    if (iObs < 0) return { ok: false, erro: 'Coluna "Anotações" não encontrada.' };
-    const chaves = aba.getRange(2, iChave + 1, Math.max(1, aba.getLastRow() - 1), 1).getValues().map(l => String(l[0]).trim());
-    const pos = chaves.indexOf(chave);
-    if (pos < 0) return { ok: false, erro: 'Registro ' + chave + ' não encontrado.' };
-    const celula = aba.getRange(pos + 2, iObs + 1);
-    if (celula.getFormula()) return { ok: false, erro: 'A coluna Anotações tem fórmula nesta linha.' };
-    const linha = Utilities.formatDate(new Date(), CONFIG.FUSO, 'dd/MM/yyyy HH:mm') + ' • ' + p.sessao.email + ': ' + texto;
-    const atual = String(celula.getValue() || '');
-    celula.setValue(atual ? atual + '\n' + linha : linha);
-    CacheService.getScriptCache().remove('dados_v1');
-    _logAcao_(p.ss, p.sessao.email, 'Anotar', chave, 'OK', texto);
-    return { ok: true, anotacoes: celula.getValue() };
+    if (!/^Bens_novo_\d+$/.test(String(nomeAba))) return { ok: false, erro: 'Aba temporária inválida.' };
+    if (!Array.isArray(linhas) || !linhas.length) return { ok: true, gravadas: 0 };
+    if (linhas.length > CONFIG.LOTE_MAX) return { ok: false, erro: 'Lote maior que ' + CONFIG.LOTE_MAX + ' linhas.' };
+    const ruins = linhas.filter(l => !Array.isArray(l) || l.length !== COLS_BENS.length || !/^\d{10}$/.test(String(l[0])));
+    if (ruins.length) return { ok: false, erro: ruins.length + ' linha(s) fora do formato esperado (' + COLS_BENS.length + ' colunas, tombamento com 10 dígitos).' };
+    const aba = _base_().getSheetByName(nomeAba);
+    if (!aba) return { ok: false, erro: 'A aba temporária sumiu. Recomece a importação.' };
+    const ini = Number(inicio) + 2;                 // posição fixa: reenviar o mesmo lote não duplica
+    aba.getRange(ini, 1, linhas.length, COLS_BENS.length).setValues(linhas.map(l => l.map(v => v === null || v === undefined ? '' : v)));
+    return { ok: true, gravadas: linhas.length };
+  } catch (e) { return { ok: false, erro: String(e.message || e) }; }
+}
+
+function enviarHistorico(token, linhas) {
+  const p = _prepararAcao_(token); if (p.erroPadrao) return p.erroPadrao;
+  try {
+    if (!Array.isArray(linhas) || !linhas.length) return { ok: true, gravadas: 0 };
+    if (linhas.length > 5000) return { ok: false, erro: 'Lote de histórico grande demais.' };
+    const aba = _garantirAba_(p.ss, CONFIG.ABA_HIST, COLS_HIST);
+    const ini = aba.getLastRow() + 1;
+    aba.getRange(ini, 1, linhas.length, COLS_HIST.length).setNumberFormat('@')
+      .setValues(linhas.map(l => [String(l[0] || ''), String(l[1] || ''), String(l[2] || ''), String(l[3] || ''), String(l[4] || '')]));
+    return { ok: true, gravadas: linhas.length };
+  } catch (e) { return { ok: false, erro: String(e.message || e) }; }
+}
+
+/** Confere a aba temporária, troca pela aba Bens e refaz o arquivo compacto. */
+function concluirImportacaoBens(token, nomeAba, resumo) {
+  const p = _prepararAcao_(token); if (p.erroPadrao) return p.erroPadrao;
+  let lock;
+  resumo = resumo || {};
+  try {
+    lock = _travar_();
+    const ss = _base_();
+    const nova = ss.getSheetByName(nomeAba);
+    if (!nova) return { ok: false, erro: 'Aba temporária não encontrada. Recomece a importação.' };
+    const col = nova.getRange(2, 1, Math.max(1, nova.getMaxRows() - 1), 1).getValues();
+    let n = 0; while (n < col.length && String(col[n][0]).trim()) n++;
+    if (n !== Number(resumo.linhas)) return { ok: false, erro: 'Conferência falhou: chegaram ' + n + ' bens, o arquivo tinha ' + resumo.linhas + '. Nada foi trocado; recomece a importação.' };
+    if (nova.getMaxRows() > n + 1) nova.deleteRows(n + 2, nova.getMaxRows() - n - 1);
+    const antiga = ss.getSheetByName(CONFIG.ABA_BENS);
+    const pos = antiga ? antiga.getIndex() : 1;
+    if (antiga) ss.deleteSheet(antiga);
+    nova.setName(CONFIG.ABA_BENS);
+    ss.setActiveSheet(nova); ss.moveActiveSheet(pos);
+    nova.setFrozenRows(1);
+    nova.getRange(1, 1, 1, COLS_BENS.length).setFontWeight('bold').setBackground('#0B2C5C').setFontColor('#FFFFFF');
+    _gravarCache_(ss);
+    _registrarImportacao_(ss, p.sessao.email, 'Bens', resumo.arquivo, n, resumo.novos, resumo.sairam, resumo.alterados, 'OK', resumo.detalhe);
+    _logAcao_(ss, p.sessao.email, 'Importar bens', resumo.arquivo || '', 'OK', n + ' bens; novos ' + (resumo.novos || 0) + ', saíram ' + (resumo.sairam || 0) + ', alterados ' + (resumo.alterados || 0));
+    return { ok: true, linhas: n };
   } catch (e) {
-    _logAcao_(p.ss, p.sessao.email, 'Anotar', chave, 'ERRO', String(e.message || e));
+    try { _logAcao_(p.ss, p.sessao.email, 'Importar bens', resumo.arquivo || '', 'ERRO', String(e.message || e)); } catch (x) {}
     return { ok: false, erro: String(e.message || e) };
-  }
+  } finally { if (lock) lock.releaseLock(); }
+}
+
+/** Unidades e Localidades: tabelas pequenas, gravadas de uma vez (substituem o conteúdo). */
+function importarTabela(token, tipo, linhas, resumo) {
+  const p = _prepararAcao_(token); if (p.erroPadrao) return p.erroPadrao;
+  let lock;
+  resumo = resumo || {};
+  try {
+    const def = { Unidades: [CONFIG.ABA_UNID, COLS_UNID], Localidades: [CONFIG.ABA_LOC, COLS_LOC] }[tipo];
+    if (!def) return { ok: false, erro: 'Tipo de tabela desconhecido: ' + tipo };
+    if (!Array.isArray(linhas) || !linhas.length) return { ok: false, erro: 'Nenhuma linha recebida.' };
+    if (linhas.some(l => !Array.isArray(l) || l.length !== def[1].length || !String(l[0]).trim())) return { ok: false, erro: 'Linhas fora do formato esperado (' + def[1].length + ' colunas, código preenchido).' };
+    lock = _travar_();
+    const ss = _base_();
+    const aba = _garantirAba_(ss, def[0], def[1]);
+    if (aba.getLastRow() > 1) aba.getRange(2, 1, aba.getLastRow() - 1, aba.getLastColumn()).clearContent();
+    aba.getRange(2, 1, linhas.length, def[1].length).setNumberFormat('@').setValues(linhas);
+    _registrarImportacao_(ss, p.sessao.email, tipo, resumo.arquivo, linhas.length, resumo.novos, resumo.sairam, resumo.alterados, 'OK', resumo.detalhe);
+    _logAcao_(ss, p.sessao.email, 'Importar ' + tipo, resumo.arquivo || '', 'OK', linhas.length + ' linhas');
+    return { ok: true, linhas: linhas.length };
+  } catch (e) { return { ok: false, erro: String(e.message || e) }; }
+  finally { if (lock) lock.releaseLock(); }
+}
+
+function _registrarImportacao_(ss, email, tipo, arquivo, linhas, novos, sairam, alterados, situacao, detalhe) {
+  const aba = _garantirAba_(ss, CONFIG.ABA_IMP, COLS_IMP);
+  aba.appendRow([Utilities.formatDate(new Date(), CONFIG.FUSO, 'dd/MM/yyyy HH:mm:ss'), email, tipo, arquivo || '', linhas || 0,
+    novos || 0, sairam || 0, alterados || 0, situacao, String(detalhe || '').substring(0, 900)]);
+}
+
+/* ------------------------------------------------------------ */
+/*  CONFIGURAÇÕES (administrador)                                  */
+/* ------------------------------------------------------------ */
+
+/**
+ * Grava a configuração de exibição/posição.
+ * tipo 'unidades':    linhas [Unidade, Código, Exibir(SIM|NÃO), Unidade Mãe, Observação]
+ * tipo 'localidades': linhas [Código, Localidade, Exibir(SIM|NÃO), Localidade Mãe, Unidade, Observação]
+ * Só as linhas que fogem do padrão precisam ser gravadas (o navegador manda apenas essas).
+ */
+function salvarConfig(token, tipo, linhas) {
+  const p = _prepararAcao_(token); if (p.erroPadrao) return p.erroPadrao;
+  let lock;
+  try {
+    const def = { unidades: [CONFIG.ABA_CFG_UNID, COLS_CFG_UNID, 5], localidades: [CONFIG.ABA_CFG_LOC, COLS_CFG_LOC, 6] }[tipo];
+    if (!def) return { ok: false, erro: 'Tipo de configuração desconhecido.' };
+    if (!Array.isArray(linhas)) return { ok: false, erro: 'Configuração vazia.' };
+    if (linhas.some(l => !Array.isArray(l) || l.length !== def[2] || !String(l[0]).trim() || ['SIM', 'NÃO'].indexOf(String(l[2])) < 0))
+      return { ok: false, erro: 'Configuração fora do formato esperado.' };
+    lock = _travar_();
+    const aba = _garantirAba_(p.ss, def[0], def[1]);
+    if (aba.getLastRow() > 1) aba.getRange(2, 1, aba.getLastRow() - 1, aba.getLastColumn()).clearContent();
+    const quando = Utilities.formatDate(new Date(), CONFIG.FUSO, 'dd/MM/yyyy HH:mm');
+    if (linhas.length) aba.getRange(2, 1, linhas.length, def[1].length).setNumberFormat('@').setValues(linhas.map(l => l.map(v => String(v || '')).concat([quando, p.sessao.email])));
+    _logAcao_(p.ss, p.sessao.email, 'Configurar ' + tipo, '', 'OK', linhas.length + ' ajuste(s)');
+    return { ok: true, linhas: linhas.length };
+  } catch (e) { return { ok: false, erro: String(e.message || e) }; }
+  finally { if (lock) lock.releaseLock(); }
+}
+
+/** Refaz o arquivo compacto a partir da aba Bens — rode no editor se editar a aba à mão. */
+function refazerCache() {
+  const c = _gravarCache_(_base_());
+  Logger.log('Arquivo compacto refeito: ' + c.linhas.length + ' bens.');
 }
 
 /* ------------------------------------------------------------ */

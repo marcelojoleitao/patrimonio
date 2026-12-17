@@ -32,10 +32,12 @@
     </div>
   </div>
 
-  <!-- Abas: data-aba = id da <section id="aba-..."> ; so-admin = só administrador -->
   <nav class="topo-abas" id="abas">
-    <button title="Início" class="topo-aba ativa" data-aba="inicio">📊 <span class="txt">Início</span></button>
-    <button title="Registros" class="topo-aba" data-aba="registros">📋 <span class="txt">Registros</span></button>
+    <button title="Painel" class="topo-aba ativa" data-aba="painel">📊 <span class="txt">Painel</span></button>
+    <button title="Bens" class="topo-aba" data-aba="bens">📋 <span class="txt">Bens</span></button>
+    <button title="Estrutura e responsáveis" class="topo-aba" data-aba="estrutura">🏢 <span class="txt">Estrutura</span></button>
+    <button title="Atualizar a base com os relatórios do SIPAC" class="topo-aba so-admin oculto" data-aba="atualizar">⬆️ <span class="txt">Atualizar</span></button>
+    <button title="Configurações de exibição" class="topo-aba so-admin oculto" data-aba="config">⚙️ <span class="txt">Configurações</span></button>
     <button title="Registro de ações" class="topo-aba so-admin oculto" data-aba="log">🗂️ <span class="txt">Registro</span></button>
   </nav>
 
@@ -44,27 +46,57 @@
       <div id="meta-usuario"></div>
       <div id="meta-atualizado"></div>
     </div>
-    <button class="topo-btn icone" id="btn-atualizar" title="Reler a planilha agora">⟳</button>
+    <button class="topo-btn icone" id="btn-filtros" title="Mostrar ou ocultar filtros">☰ <span class="txt">Filtros</span></button>
+    <button class="topo-btn icone" id="btn-atualizar" title="Reler a base agora">⟳</button>
     <button class="topo-btn icone" id="btn-sair" title="Sair">⏻</button>
   </div>
 </header>
 
-<div class="corpo sem-filtros" id="corpo">
+<div class="corpo" id="corpo">
+
+  <!-- --------- FILTROS (Painel e Bens) --------- -->
+  <aside class="filtros" id="painel-filtros">
+    <div class="filtros-cab">
+      <h2>Filtros</h2>
+      <button class="link-btn" id="btn-limpar" disabled>Limpar tudo</button>
+    </div>
+    <div class="busca">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input id="busca" type="search" placeholder="Tombamento, descrição, série, placa, pessoa…" autocomplete="off">
+    </div>
+    <div class="filtro">
+      <div class="filtro-cont" style="display:block; padding-top:6px">
+        <div class="alternador" id="alt-ocultos">
+          <button data-v="ocultar" class="ativo" title="Esconde unidades e localidades marcadas para não exibir">Ocultar não exibidos</button>
+          <button data-v="exibir">Exibir tudo</button>
+        </div>
+      </div>
+    </div>
+    <div id="filtros-lista"></div>
+  </aside>
+
+  <!-- --------- PRINCIPAL --------- -->
   <main class="principal">
 
-    <!-- INÍCIO: KPIs + cartões -->
-    <section id="aba-inicio">
+    <div class="chips" id="chips"></div>
+
+    <!-- PAINEL -->
+    <section id="aba-painel">
       <div class="kpis" id="kpis"></div>
       <div class="grade" id="graficos"></div>
     </section>
 
-    <!-- REGISTROS: tabela com busca, ordenação, CSV e ficha lateral -->
-    <section id="aba-registros" class="oculto">
+    <!-- BENS -->
+    <section id="aba-bens" class="oculto">
       <div class="tabela-wrap">
         <div class="tabela-barra">
-          <input id="busca" type="search" class="entrada" placeholder="Buscar em todas as colunas…" autocomplete="off" style="max-width:340px">
-          <span class="resumo" id="tabela-resumo"></span>
-          <span class="espaco"></span>
+          <div class="resumo" id="tabela-resumo"></div>
+          <div class="espaco"></div>
+          <div class="seletor-colunas">
+            <button class="btn claro" id="btn-colunas">Colunas ▾</button>
+            <div class="menu oculto" id="menu-colunas"></div>
+          </div>
+          <button class="btn claro" id="btn-relatorio" title="Relatório para imprimir ou salvar em PDF, agrupado">🖨️ Relatório</button>
           <button class="btn claro" id="btn-csv">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v3h16v-3"/></svg>
             Exportar CSV
@@ -77,6 +109,29 @@
           </table>
         </div>
       </div>
+    </section>
+
+    <!-- ESTRUTURA -->
+    <section id="aba-estrutura" class="oculto">
+      <div class="subabas" id="sub-estrutura">
+        <button class="subaba ativa" data-sub="arvore">Unidades e localidades</button>
+        <button class="subaba" data-sub="pessoas">Responsáveis e detentores</button>
+      </div>
+      <div id="estrutura-conteudo"></div>
+    </section>
+
+    <!-- ATUALIZAR (administrador) -->
+    <section id="aba-atualizar" class="oculto">
+      <div id="atualizar-conteudo"></div>
+    </section>
+
+    <!-- CONFIGURAÇÕES (administrador) -->
+    <section id="aba-config" class="oculto">
+      <div class="subabas" id="sub-config">
+        <button class="subaba ativa" data-sub="unidades">Unidades</button>
+        <button class="subaba" data-sub="localidades">Localidades</button>
+      </div>
+      <div id="config-conteudo"></div>
     </section>
 
     <!-- REGISTRO DE AÇÕES (administrador) -->

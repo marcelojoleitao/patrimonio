@@ -1,50 +1,39 @@
-# Modelo — Sistemas PRF (padrão Painel da Frota)
+# Patrimônio — 16ª SPRF/CE
 
-Esqueleto de um sistema novo da 16ª SPRF/CE. Já vem com:
-- login pela SGP (e-mail funcional + matrícula) e sessão de 6 h;
-- perfil de administrador;
-- topo em duas camadas, abas, KPIs, tabela com busca, ordenação e CSV, ficha lateral (gaveta) e avisos (toast);
-- registro de ações, carregamento do HTML/JS pelo GitHub e versionamento.
+Painel do patrimônio móvel da SPRF/CE a partir dos relatórios do SIPAC. Segue o padrão dos Sistemas PRF (modelo: Painel da Frota): login SGP, mesmo `Estilos.html`, HTML/JS vindos do GitHub e `Codigo.gs` colado no editor.
 
-A identidade visual (`Estilos.html`) é a mesma do Painel da Frota e **não deve ser alterada em um sistema só**.
+## Telas
+- **Painel**: indicadores e gráficos (tipo de material, valor, unidade, localidade, ano de tombamento, estado, detentores, responsáveis). Clicar numa barra filtra.
+- **Bens**: tabela com filtros laterais (unidade, localidade, tipo de material, status, estado, responsável, detentor, terceiro, UG, ano, marca), busca, escolha de colunas, **CSV** e **Relatório** agrupado por unidade › localidade para imprimir ou salvar em PDF. Clicar no bem abre a **ficha** (identificação, onde está e com quem, valores, aquisição, características do SIPAC, histórico de mudanças e o espaço das fotos).
+- **Estrutura**: árvore unidades › localidades › sublocalidades com nº de bens, valor, chefe e responsável; lista de responsáveis e de detentores.
+- **Atualizar** (administrador): importa os 3 relatórios do SIPAC, com o passo a passo de onde gerar cada um.
+- **Configurações** (administrador): exibir ou ocultar unidades e localidades (ex.: as "DESATIVAR") e mudar onde ficam na árvore.
+- **Registro** (administrador): log de ações.
 
-Padrão completo: `PADRAO-SISTEMAS-PRF.md` (projeto "Sistemas PRF").
+## Instalação (uma vez)
+1. No projeto Apps Script, cole `Codigo.gs`, `Atualizador.gs` e `appsscript.json` (e, como reserva, os HTML).
+2. Propriedades do script: `GITHUB_TOKEN` (token fine-grained só leitura deste repositório) e `HTML_ORIGEM = github`.
+3. Rode **`instalarPatrimonio()`**: cria a pasta **App Patrimônio** (ao lado da "App Frota", se existir) e a planilha **Patrimônio 16ª SPRF - Base de Dados**, e grava `ID_BASE` e `ID_PASTA` nas Propriedades do script. Veja os links no registro de execução.
+4. Rode `diagnosticarHtml()` e `diagnosticarLogin()` e autorize os acessos.
+5. Implantar → Gerenciar implantações → editar → **Nova versão** (ou `atualizarDoGitHub()`).
+6. Abra o sistema, aba **Atualizar**, e importe na ordem: Unidades → Localidades → Bens.
 
-## Arquivos
-| Arquivo | O que é | Como chega ao ar |
-|---|---|---|
-| `Codigo.gs` | Servidor: CONFIG, entrada, login, dados, ações, log | Colar no editor + **Implantar → Nova versão** |
-| `Atualizador.gs` | Busca o HTML no GitHub | Colar uma vez (trocar `GITHUB.repo`) |
-| `App.html`, `Login.html`, `Estilos.html`, `Scripts.html` | Tela | **GitHub** (push e recarregar) |
-| `appsscript.json` | Manifesto | Colar uma vez |
-| `versionar.sh`, `VERSAO.txt` | Versão única | Repositório |
+## Atualização da base (3 arquivos do SIPAC)
+| # | Relatório | Onde | Arquivo |
+|---|---|---|---|
+| 1 | Hierarquia de Unidades | Requisições → Unidades Organizacionais/Orçamentárias → raiz SPRF/CE (10.16) → Listar responsáveis → **Hierarquia Orçamentária**. Copiar a página (Ctrl+A, Ctrl+C) e colar. | texto / .html |
+| 2 | Localidades | Patrimônio → Cadastros → Localidade → Listar/Alterar → Apenas Ativas → **Planilha** | .xls (~45 KB) |
+| 3 | Bens (principal) | Patrimônio → Consultas → Consulta Geral → Localização: Unidade Responsável **SPRF/CE (10.16)** + Incluir Unidades Vinculadas; Outras: **Sem Bens Alienados**; Ordenar Nº Tombamento; **Planilha** | .csv (~10 MB, ~4 min no SIPAC) |
 
-## Criar um sistema a partir do modelo
-1. **GitHub:** crie um repositório **privado** `marcelojoleitao/<sistema>` e copie para ele o conteúdo desta pasta.
-2. **Apps Script:** crie um projeto novo na conta `marcelo.leitao@prf.gov.br`.
-   - Arquivos: `Codigo.gs`, `Atualizador.gs` e os 4 HTML (o conteúdo local só serve de reserva).
-   - Em Configurações do projeto, ative "Mostrar appsscript.json" e cole o manifesto.
-3. **Propriedades do script** (Configurações → Propriedades do script):
-   - `GITHUB_TOKEN`: token *fine-grained*, só leitura de **Contents** daquele repositório. Nunca colar o token no código ou em chat.
-   - `HTML_ORIGEM` = `github`
-4. **Ajustes:**
-   - `Atualizador.gs` → `GITHUB.repo`;
-   - `Codigo.gs` → `CONFIG`: `TITULO`, `NOME_CURTO`, `SUBTITULO`, `ID_BASE`, `ABA_DADOS`, `COL_CHAVE`, `ADMINS`;
-   - `Scripts.html` → `CHAVE_TOKEN` (nome único por sistema).
-5. **No editor, rode** `diagnosticarLogin()` e `diagnosticarHtml()` e autorize as permissões.
-6. **Implantar** → Nova implantação → Aplicativo da Web → Executar como **Eu** → Acesso: **PRF**.
-7. **Planilha de teste:** aba `Dados` com cabeçalho na linha 1 (ex.: `ID | Unidade | Descrição | Valor | Anotações`). O sistema já lista, busca, abre a ficha e anota.
+- Cada arquivo é lido e conferido no navegador; nada é gravado antes do resumo (novos, saíram, alterados).
+- Os bens vão em lotes de 2.000 para uma aba temporária e só substituem a aba **Bens** depois de conferida a quantidade — cada chamada leva segundos (sem risco de tempo esgotado). Se falhar no meio, a base anterior continua valendo.
+- Mudanças por bem (unidade, localidade, responsável, detentor, status, estado, valor, entrada/saída) vão para a aba **Historico** e aparecem na ficha.
+- Os bens chegam ao navegador por um arquivo compacto no Drive (`cache_bens_patrimonio.json`), refeito a cada importação. Se editar a aba Bens à mão, rode `refazerCache()`.
 
-## Dia a dia
-- Mudou HTML/CSS/JS: `./versionar.sh X.Y.Z` → validar → commit → push → recarregar a página.
-- Mudou o `Codigo.gs`: o mesmo, **e** colar no editor → salvar → **Implantar → Gerenciar implantações → editar → Nova versão**.
-- Validação antes do push:
-  ```bash
-  cp Codigo.gs /tmp/c.js && cat Atualizador.gs >> /tmp/c.js && node --check /tmp/c.js
-  python3 -c "import re;s=open('Scripts.html').read();open('/tmp/s.js','w').write('\n'.join(re.findall(r'<script>(.*?)</script>',s,re.S)))" && node --check /tmp/s.js
-  ```
+## Regras de ligação
+- Tipo de material = 4 primeiros dígitos do Código Material (nomes na aba **Grupos**).
+- Localidade pertence à unidade informada no relatório de Localidades (não ao código). Sublocalidade = localidade cujo código começa pelo código de outra da mesma unidade.
+- Unidade-mãe = maior prefixo do código; o que não se encaixa vai para a Superintendência e pode ser reposicionado em **Configurações**.
 
-## Onde mexer para fazer o sistema
-- **Servidor:** `carregarDados()` (o que a tela recebe) e as ações (modelo: `exemploAnotar`). Ações de admin sempre com `_prepararAcao_` + `_logAcao_`.
-- **Tela:** abas no `App.html` (`data-aba` + `<section id="aba-…">`), a lista `ABAS`/`ABAS_ADMIN` e as funções `render…` em "TELAS DO SISTEMA" no `Scripts.html`.
-- **Não mexer:** blocos marcados "padrão" (login, sessão, entrada, `servidor()`, toast, gaveta, estilos). Melhorias neles valem para todos os sistemas e devem ser levadas ao modelo.
+## Fluxo de mudanças
+Editar → `./versionar.sh X.Y.Z` → validar a sintaxe → commit → push. HTML/JS: no ar ao recarregar. `Codigo.gs`: colar + nova versão da implantação.

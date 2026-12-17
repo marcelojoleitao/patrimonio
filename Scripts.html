@@ -1,6 +1,6 @@
 <script>
 /* ============================================================
-   SISTEMA PRF — 16ª SPRF/CE — lógica do navegador
+   PATRIMÔNIO — 16ª SPRF/CE — lógica do navegador
    Modelo do padrão Painel da Frota. Blocos marcados "padrão"
    são iguais em todos os sistemas; o que é próprio de cada
    sistema fica em "TELAS DO SISTEMA".
@@ -42,16 +42,22 @@ window.addEventListener('error', function (ev) {
   caixa.textContent = 'Falha no sistema: ' + msg;
 });
 
+
 /* ---------- Estado ---------- */
-const VERSAO_APP = '1.0.0';
+const VERSAO_APP = '1.1.0';
 const CHAVE_TOKEN = 'patrimonio_prf_token';
+const CHAVE_COLS = 'patrimonio_colunas';
+const CHAVE_FILTROS_OCULTOS = 'patrimonio_filtros_ocultos';
 const ESTADO = {
   token: null, usuario: null, admin: false,
-  aba: 'inicio',
+  aba: 'painel', subEstrutura: 'arvore', subConfig: 'unidades',
   dados: null,
-  busca: '', ordem: { col: null, dir: 1 }
+  bens: [], porTomb: new Map(), U: new Map(), L: new Map(), grupos: new Map(), raiz: null,
+  filtros: {}, busca: '', ramo: null, mostrarOcultos: false,
+  base: [], filtrado: [], porDim: {},
+  ordem: { col: 'tomb', dir: 1 },
+  importacao: {}
 };
-
 /* ============================================================
    COMPONENTES E FORMATAÇÃO (padrão)
    ============================================================ */
@@ -137,9 +143,11 @@ function entregarPdf(r) {
   }
 }
 
+
 /** Bibliotecas externas: sempre por aqui, com versão fixa e endereço reserva. */
 const LIBS = {
   chartjs: ['https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js', 'https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js'],
+  xlsx:    ['https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js', 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js'],
   jszip:   ['https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js', 'https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js'],
   pdflib:  ['https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js', 'https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js']
 };
@@ -160,7 +168,6 @@ function carregarLib(nome, globalNome) {
   });
   return _libsCarregadas[nome];
 }
-
 /* ============================================================
    SESSÃO, LOGIN E CARGA (padrão)
    ============================================================ */
@@ -241,39 +248,6 @@ function falhaCarga(msg) {
   txt('carregando-msg', msg);
   cls('btn-tentar', 'oculto', false); cls('btn-voltar-login', 'oculto', false);
 }
-
-function iniciar(dados) {
-  ESTADO.dados = dados;
-  ESTADO.usuario = dados.usuario || {}; ESTADO.admin = !!ESTADO.usuario.admin;
-  txt('meta-usuario', (primeiroNome(ESTADO.usuario.nome) || ESTADO.usuario.email || '') + (ESTADO.usuario.lotacao ? ' • ' + ESTADO.usuario.lotacao : '') + (ESTADO.admin ? ' • administrador' : ''));
-  txt('meta-atualizado', 'Dados de ' + dados.meta.atualizadoEm + (dados.meta.doCache ? ' (cache)' : '') + ' • v' + VERSAO_APP);
-  document.querySelectorAll('.so-admin').forEach(e => e.classList.toggle('oculto', !ESTADO.admin));
-  mostrarTela('app');
-  mudarAba(ESTADO.aba);
-}
-
-/* ============================================================
-   NAVEGAÇÃO, TOPO E GAVETA (padrão)
-   ============================================================ */
-const ABAS = ['inicio', 'registros', 'log'];          // ← ids das <section id="aba-...">
-const ABAS_ADMIN = ['log'];
-
-function mudarAba(aba) {
-  if (ABAS_ADMIN.indexOf(aba) >= 0 && !ESTADO.admin) aba = ABAS[0];
-  ESTADO.aba = aba;
-  document.querySelectorAll('#abas .topo-aba').forEach(b => b.classList.toggle('ativa', b.dataset.aba === aba));
-  ABAS.forEach(a => cls('aba-' + a, 'oculto', a !== aba));
-  renderAba();
-}
-
-function renderAba() {
-  if (!ESTADO.dados) return;
-  if (ESTADO.aba === 'inicio') renderInicio();
-  else if (ESTADO.aba === 'registros') renderRegistros();
-  else if (ESTADO.aba === 'log') renderLog();
-  ajustarKpis();
-}
-
 /** Mantém --altura-topo igual à altura real do topo (duas camadas no celular). */
 function acompanharAlturaTopo() {
   const topo = document.querySelector('.topo'); if (!topo) return;
@@ -298,78 +272,966 @@ function abrirGaveta(cabecalhoHtml, corpoHtml) {
 function fecharFicha() { cls('gaveta-fundo', 'aberta', false); cls('gaveta', 'aberta', false); document.body.style.overflow = ''; }
 
 /* ============================================================
-   TELAS DO SISTEMA (← o que muda de um sistema para outro)
+   DADOS: decodificação, estrutura (unidades → localidades) e visibilidade
    ============================================================ */
-function colunaChave() { const cs = (ESTADO.dados && ESTADO.dados.colunas) || []; return cs.indexOf('ID') >= 0 ? 'ID' : cs[0]; }
-
-function renderInicio() {
-  const regs = ESTADO.dados.registros || [], cols = ESTADO.dados.colunas || [];
-  htm('kpis', [
-    kpi('Registros', fmtInt(regs.length), 'na aba de dados'),
-    kpi('Colunas', fmtInt(cols.length), 'lidas pelo cabeçalho'),
-    kpi('Atualizado', esc(ESTADO.dados.meta.atualizadoEm), ESTADO.dados.meta.doCache ? 'do cache' : 'lido agora', 'ciano')
-  ].join(''));
-  // exemplo de cartão: contagem pela 2ª coluna
-  const col = cols[1];
-  let corpo = '<div class="vazio">Sem dados</div>';
-  if (col) {
-    const cont = {};
-    regs.forEach(r => { const k = r[col] || '(vazio)'; cont[k] = (cont[k] || 0) + 1; });
-    corpo = barras(Object.keys(cont).map(k => ({ r: k, v: cont[k] })).sort((a, b) => b.v - a.v).slice(0, 12));
-  }
-  htm('graficos', cartao('Por ' + esc(col || '—'), corpo, 'maiores grupos') +
-    cartao('Como usar este modelo', '<div class="cartao-dica" style="font-size:13px">Troque <b>carregarDados()</b> no Codigo.gs e as funções <b>render…</b> aqui para mostrar o conteúdo do sistema. Login, topo, abas, gaveta, toast, CSV e estilos já seguem o padrão.</div>'));
+function iniciar(dados) {
+  ESTADO.dados = dados;
+  ESTADO.usuario = dados.usuario || {}; ESTADO.admin = !!ESTADO.usuario.admin;
+  decodificarBens(dados.bens);
+  montarEstrutura();
+  txt('meta-usuario', (primeiroNome(ESTADO.usuario.nome) || ESTADO.usuario.email || '') + (ESTADO.usuario.lotacao ? ' • ' + ESTADO.usuario.lotacao : '') + (ESTADO.admin ? ' • administrador' : ''));
+  const ub = (dados.ultimaImportacao || {}).Bens;
+  txt('meta-atualizado', (ub ? 'SIPAC de ' + String(ub.quando).substring(0, 10) : 'Base sem importação') + ' • v' + VERSAO_APP);
+  document.querySelectorAll('.so-admin').forEach(e => e.classList.toggle('oculto', !ESTADO.admin));
+  if (ESTADO.filtrosOcultos === undefined) ESTADO.filtrosOcultos = lerGuardado(CHAVE_FILTROS_OCULTOS) === '1';
+  construirFiltros();
+  mostrarTela('app');
+  if (!ESTADO.bens.length && ESTADO.admin && ESTADO.aba === 'painel') ESTADO.aba = 'atualizar';
+  aplicar();
+  mudarAba(ESTADO.aba);
 }
 
-function registrosFiltrados() {
-  const regs = ESTADO.dados.registros || [], cols = ESTADO.dados.colunas || [];
-  const q = normTx(ESTADO.busca);
-  let lista = q ? regs.filter(r => { const t = normTx(cols.map(c => r[c]).join(' ')); return q.split(' ').every(p => t.indexOf(p) >= 0); }) : regs.slice();
-  const o = ESTADO.ordem;
-  if (o.col) {
-    const num = lista.every(r => r[o.col] === '' || numBR(r[o.col]) !== null);
-    lista.sort((a, b) => {
-      const x = num ? (numBR(a[o.col]) || 0) : normTx(a[o.col]), y = num ? (numBR(b[o.col]) || 0) : normTx(b[o.col]);
-      return (x < y ? -1 : x > y ? 1 : 0) * o.dir;
+/** Bens chegam compactos: { campos, tipos, dic, linhas }. Vira uma lista de objetos. */
+function decodificarBens(c) {
+  const lista = [];
+  ESTADO.porTomb = new Map();
+  if (c && c.linhas) {
+    const i = {}; c.campos.forEach((n, k) => i[n] = k);
+    const d = (nome, l) => { const v = l[i[nome]]; return c.tipos[i[nome]] === 'dic' ? (c.dic[nome][v] || '') : (v === null || v === undefined ? '' : v); };
+    c.linhas.forEach(l => {
+      const b = {
+        t: String(d('Tombamento', l)), terc: !!d('Bem de Terceiro', l), den: d('Denominação', l), cm: String(d('Código Material', l)),
+        marca: d('Marca', l), modelo: d('Modelo', l), serie: d('Nº de Série', l), estado: d('Estado', l), status: d('Status', l),
+        ug: d('UG Tombamento', l), unid: d('Unidade Responsável', l), locCod: d('Localidade Código', l), locNome: d('Localidade', l),
+        resp: d('Responsável Localidade', l), det: d('Detentor', l), lot: d('Lotação Detentor', l), dt: d('Data Tombamento', l),
+        ve: l[i['Valor Entrada']], v: l[i['Valor']], termo: d('Termo', l), forn: d('Fornecedor', l)
+      };
+      b.g = b.cm.substring(0, 4);
+      lista.push(b); ESTADO.porTomb.set(b.t, b);
     });
   }
+  ESTADO.bens = lista;
+}
+
+function ehDesativar(nome) { return /DESATIVAR|INATIVO/i.test(nome || ''); }
+
+/**
+ * Monta a árvore efetiva:
+ *  - unidade-mãe = configuração › maior prefixo do código › Superintendência;
+ *  - localidade pertence à unidade do relatório de Localidades (ou à configuração);
+ *  - localidade-mãe = configuração › maior prefixo do código dentro da mesma unidade;
+ *  - "Exibir = NÃO" esconde a unidade/localidade e tudo o que está abaixo.
+ */
+function montarEstrutura() {
+  const d = ESTADO.dados, U = new Map(), L = new Map();
+  ESTADO.grupos = new Map((d.grupos || []).map(r => [String(r[0]), r[1]]));
+  const cfgU = new Map((d.cfgUnid || []).map(r => [r[0], { exibir: r[2] !== 'NÃO', mae: r[3] || '', obs: r[4] || '' }]));
+  const cfgL = new Map((d.cfgLoc || []).map(r => [r[0], { exibir: r[2] !== 'NÃO', mae: r[3] || '', unid: r[4] || '', obs: r[5] || '' }]));
+  const novaU = (nome, cod, resp, hier) => ({ nome: nome, cod: cod || '', resp: resp || '', hier: hier || '', pai: null, paiPadrao: null, filhos: [], locs: [], exibir: true, visivel: true, diretos: 0, obs: '', semCodigo: !cod });
+  (d.unidades || []).forEach(r => { if (r[1]) U.set(r[1], novaU(r[1], r[0], r[2], r[3])); });
+  ESTADO.bens.forEach(b => { if (b.unid && !U.has(b.unid)) U.set(b.unid, novaU(b.unid, '', '', 'fora da hierarquia')); });
+  (d.localidades || []).forEach(r => { if (r[0]) L.set(r[0], { cod: r[0], nome: r[1], unidRel: r[2], unidCod: r[3], resp: r[4], matr: r[5], ini: r[6], fim: r[7], unid: '', mae: null, maePadrao: null, filhos: [], exibir: true, visivel: true, diretos: 0, obs: '', foraDoRelatorio: false }); });
+  const votos = new Map();
+  ESTADO.bens.forEach(b => {
+    if (!b.locCod) return;
+    if (!L.has(b.locCod)) L.set(b.locCod, { cod: b.locCod, nome: b.locNome, unidRel: '', unidCod: '', resp: b.resp, matr: '', ini: '', fim: '', unid: '', mae: null, maePadrao: null, filhos: [], exibir: true, visivel: true, diretos: 0, obs: '', foraDoRelatorio: true });
+    const m = votos.get(b.locCod) || new Map(); m.set(b.unid, (m.get(b.unid) || 0) + 1); votos.set(b.locCod, m);
+  });
+  // raiz: a unidade de código mais curto (10.16)
+  let raiz = null;
+  U.forEach(u => { if (u.cod && (!raiz || u.cod.split('.').length < raiz.cod.split('.').length)) raiz = u; });
+  ESTADO.raiz = raiz ? raiz.nome : null;
+  const porCod = new Map(); U.forEach(u => { if (u.cod) porCod.set(u.cod, u); });
+  U.forEach(u => {
+    if (u === raiz) return;
+    let p = null;
+    if (u.cod) { const partes = u.cod.split('.'); for (let k = partes.length - 1; k > 0 && !p; k--) p = porCod.get(partes.slice(0, k).join('.')) || null; }
+    u.paiPadrao = p ? p.nome : ESTADO.raiz;
+    const c = cfgU.get(u.nome);
+    if (c) { u.exibir = c.exibir; u.obs = c.obs; }
+    u.pai = (c && c.mae && U.has(c.mae) && c.mae !== u.nome) ? c.mae : u.paiPadrao;
+  });
+  // evita ciclo criado pela configuração
+  U.forEach(u => { const vistos = new Set([u.nome]); let p = u.pai; while (p) { if (vistos.has(p)) { u.pai = u.paiPadrao; break; } vistos.add(p); p = U.get(p) ? U.get(p).pai : null; } });
+  U.forEach(u => { if (u.pai && U.has(u.pai)) U.get(u.pai).filhos.push(u.nome); });
+  // localidades: unidade e localidade-mãe
+  L.forEach(l => {
+    const c = cfgL.get(l.cod);
+    let unid = l.unidRel;
+    if (!unid || !U.has(unid)) { const m = votos.get(l.cod); if (m) unid = Array.from(m.entries()).sort((a, b) => b[1] - a[1])[0][0]; }
+    if (c && c.unid && U.has(c.unid)) unid = c.unid;
+    if (unid && !U.has(unid)) { U.set(unid, novaU(unid, '', '', 'fora da hierarquia')); U.get(unid).pai = U.get(unid).paiPadrao = ESTADO.raiz; if (ESTADO.raiz) U.get(ESTADO.raiz).filhos.push(unid); }
+    l.unid = unid || ESTADO.raiz || '';
+    if (c) { l.exibir = c.exibir; l.obs = c.obs; }
+  });
+  L.forEach(l => {
+    let p = null;
+    if (/\./.test(l.cod)) { const partes = l.cod.split('.'); for (let k = partes.length - 1; k > 0 && !p; k--) { const q = L.get(partes.slice(0, k).join('.')); if (q && q.unid === l.unid) p = q; } }
+    l.maePadrao = p ? p.cod : null;
+    const c = cfgL.get(l.cod);
+    l.mae = (c && c.mae && L.has(c.mae) && c.mae !== l.cod) ? c.mae : l.maePadrao;
+  });
+  L.forEach(l => { const vistos = new Set([l.cod]); let p = l.mae; while (p) { if (vistos.has(p)) { l.mae = l.maePadrao; break; } vistos.add(p); p = L.get(p) ? L.get(p).mae : null; } });
+  L.forEach(l => { if (l.mae && L.has(l.mae)) L.get(l.mae).filhos.push(l.cod); else if (U.has(l.unid)) U.get(l.unid).locs.push(l.cod); });
+  // visibilidade herdada
+  const visU = nome => { let u = U.get(nome); while (u) { if (!u.exibir) return false; u = u.pai ? U.get(u.pai) : null; } return true; };
+  U.forEach(u => u.visivel = visU(u.nome));
+  L.forEach(l => { let x = l, ok = true; while (x) { if (!x.exibir) { ok = false; break; } x = x.mae ? L.get(x.mae) : null; } l.visivel = ok && (!U.has(l.unid) || U.get(l.unid).visivel); });
+  ESTADO.U = U; ESTADO.L = L;
+  // caminhos e textos de busca de cada bem
+  const caminhoU = new Map(), caminhoL = new Map();
+  const cU = nome => { if (caminhoU.has(nome)) return caminhoU.get(nome); const u = U.get(nome); const c = u && u.pai ? cU(u.pai).concat([nome]) : [nome]; caminhoU.set(nome, c); return c; };
+  const cL = cod => { if (caminhoL.has(cod)) return caminhoL.get(cod); const l = L.get(cod); const c = l && l.mae ? cL(l.mae).concat([cod]) : [cod]; caminhoL.set(cod, c); return c; };
+  ESTADO.bens.forEach(b => {
+    b.pu = cU(b.unid);
+    b.pl = b.locCod ? cL(b.locCod) : [];
+    const l = b.locCod ? L.get(b.locCod) : null;
+    b.vis = (U.get(b.unid) ? U.get(b.unid).visivel : true) && (!l || l.visivel);
+    b.gNome = ESTADO.grupos.get(b.g) || ('Grupo ' + b.g);
+    b.locRot = l ? rotuloLoc(l) : '(sem localidade)';
+    b.txtBusca = normTx([b.t, b.den, b.marca, b.modelo, b.serie, b.det, b.resp, b.locNome, b.locCod, b.unid, b.termo, b.gNome].join(' '));
+  });
+  U.forEach(u => u.diretos = 0); L.forEach(l => l.diretos = 0);
+  ESTADO.bens.forEach(b => { if (U.get(b.unid)) U.get(b.unid).diretos++; if (b.locCod && L.get(b.locCod)) L.get(b.locCod).diretos++; });
+}
+
+function rotuloLoc(l) { return (l.nome || l.cod) + ' [' + l.cod + ']'; }
+function caminhoTexto(lista, mapa, f) { return lista.map(k => f(mapa.get(k), k)).join(' › '); }
+
+/* ============================================================
+   NAVEGAÇÃO
+   ============================================================ */
+const ABAS = ['painel', 'bens', 'estrutura', 'atualizar', 'config', 'log'];
+const ABAS_ADMIN = ['atualizar', 'config', 'log'];
+const ABAS_COM_FILTRO = ['painel', 'bens'];
+
+function mudarAba(aba) {
+  if (ABAS_ADMIN.indexOf(aba) >= 0 && !ESTADO.admin) aba = ABAS[0];
+  ESTADO.aba = aba;
+  document.querySelectorAll('#abas .topo-aba').forEach(b => b.classList.toggle('ativa', b.dataset.aba === aba));
+  ABAS.forEach(a => cls('aba-' + a, 'oculto', a !== aba));
+  const comFiltro = ABAS_COM_FILTRO.indexOf(aba) >= 0;
+  cls('corpo', 'sem-filtros', !comFiltro || ESTADO.filtrosOcultos);
+  cls('chips', 'oculto', !comFiltro);
+  const bf = el('btn-filtros'); if (bf) bf.disabled = !comFiltro;
+  renderAba();
+}
+
+function renderAba() {
+  if (!ESTADO.dados) return;
+  if (ESTADO.aba === 'painel') renderPainel();
+  else if (ESTADO.aba === 'bens') renderBens();
+  else if (ESTADO.aba === 'estrutura') renderEstrutura();
+  else if (ESTADO.aba === 'atualizar') renderAtualizar();
+  else if (ESTADO.aba === 'config') renderConfig();
+  else if (ESTADO.aba === 'log') renderLog();
+  ajustarKpis();
+}
+
+/* ============================================================
+   FILTROS (mesmo comportamento do Painel da Frota)
+   ============================================================ */
+const DIMENSOES = [
+  { k: 'unid', rotulo: 'Unidade', busca: true, aberto: true, v: b => b.unid || '(sem unidade)' },
+  { k: 'loc', rotulo: 'Localidade', busca: true, v: b => b.locRot },
+  { k: 'grupo', rotulo: 'Tipo de material (grupo)', busca: true, aberto: true, v: b => b.gNome },
+  { k: 'status', rotulo: 'Status', v: b => b.status },
+  { k: 'estado', rotulo: 'Estado de conservação/uso', v: b => b.estado },
+  { k: 'resp', rotulo: 'Responsável da localidade', busca: true, v: b => b.resp || '(sem responsável)' },
+  { k: 'det', rotulo: 'Detentor (acautelado)', busca: true, v: b => b.det || '(sem detentor)' },
+  { k: 'terc', rotulo: 'Bem de terceiro', v: b => b.terc ? 'Sim' : 'Não' },
+  { k: 'ug', rotulo: 'UG de tombamento', v: b => b.ug },
+  { k: 'ano', rotulo: 'Ano de tombamento', ordem: 'alfaDesc', v: b => String(b.dt || '').slice(-4) || '(sem data)' },
+  { k: 'marca', rotulo: 'Marca', busca: true, v: b => b.marca || '(sem marca)' }
+];
+const ROTULO_DIM = {}; DIMENSOES.forEach(d => ROTULO_DIM[d.k] = d.rotulo);
+const DIM = {}; DIMENSOES.forEach(d => DIM[d.k] = d);
+
+function construirFiltros() {
+  const cont = el('filtros-lista'); if (!cont) return;
+  cont.innerHTML = '';
+  DIMENSOES.forEach(d => {
+    const bloco = document.createElement('div');
+    bloco.className = 'filtro' + (d.aberto ? ' aberto' : '');
+    bloco.innerHTML = `
+      <button class="filtro-cab" type="button">${d.rotulo} <span class="filtro-badge oculto" id="badge-${d.k}"></span><span class="seta">▾</span></button>
+      <div class="filtro-cont">
+        ${d.busca ? `<input class="filtro-busca" placeholder="Filtrar opções…" data-dim="${d.k}">` : ''}
+        <div class="filtro-opcoes" id="opcoes-${d.k}"></div>
+      </div>`;
+    bloco.querySelector('.filtro-cab').addEventListener('click', () => bloco.classList.toggle('aberto'));
+    const inp = bloco.querySelector('.filtro-busca');
+    if (inp) inp.addEventListener('input', () => renderOpcoes(d, inp.value));
+    cont.appendChild(bloco);
+  });
+}
+
+function contarPor(lista, d) { const m = new Map(); lista.forEach(b => { const c = d.v(b) || '(vazio)'; m.set(c, (m.get(c) || 0) + 1); }); return m; }
+
+function renderOpcoes(d, filtroTexto) {
+  const cont = el('opcoes-' + d.k); if (!cont) return;
+  const contagem = contarPor(ESTADO.porDim[d.k] || [], d), todas = contarPor(ESTADO.base, d);
+  const sel = ESTADO.filtros[d.k] || new Set();
+  let chaves = Array.from(new Set([...todas.keys(), ...sel]));
+  if (d.ordem === 'alfaDesc') chaves.sort((a, b) => b.localeCompare(a, 'pt-BR'));
+  else chaves.sort((a, b) => (contagem.get(b) || 0) - (contagem.get(a) || 0) || a.localeCompare(b, 'pt-BR'));
+  const q = normTx(filtroTexto || '');
+  const vis = chaves.filter(c => !q || normTx(c).indexOf(q) >= 0);
+  cont.innerHTML = vis.slice(0, 400).map(c => {
+    const n = contagem.get(c) || 0;
+    return `<label class="opcao ${n === 0 && !sel.has(c) ? 'zerada' : ''}"><input type="checkbox" ${sel.has(c) ? 'checked' : ''} data-dim="${d.k}" data-v="${escAttr(c)}"><span class="rotulo" title="${escAttr(c)}">${esc(c)}</span><span class="qtd">${fmtInt(n)}</span></label>`;
+  }).join('') + (vis.length > 400 ? `<div class="cartao-dica">Mais ${vis.length - 400} opções — use a busca acima.</div>` : '') || '<div class="cartao-dica">Nenhuma opção</div>';
+  cont.querySelectorAll('input[type=checkbox]').forEach(cb => cb.addEventListener('change', () => alternarFiltro(cb.dataset.dim, cb.dataset.v)));
+}
+
+function alternarFiltro(k, v) {
+  const s = ESTADO.filtros[k] || (ESTADO.filtros[k] = new Set());
+  if (s.has(v)) s.delete(v); else s.add(v);
+  aplicar();
+}
+function definirFiltro(k, v) { ESTADO.filtros = {}; ESTADO.ramo = null; ESTADO.filtros[k] = new Set([v]); aplicar(); }
+function limparFiltro(k) { delete ESTADO.filtros[k]; aplicar(); }
+function limparTudo() {
+  ESTADO.filtros = {}; ESTADO.busca = ''; ESTADO.ramo = null;
+  const i = el('busca'); if (i) i.value = '';
+  document.querySelectorAll('.filtro-busca').forEach(x => x.value = '');
+  aplicar();
+}
+/** Filtra por um ramo da árvore (unidade com tudo abaixo, ou localidade com sublocalidades). */
+function filtrarRamo(tipo, chave) {
+  ESTADO.filtros = {}; ESTADO.busca = ''; const i = el('busca'); if (i) i.value = '';
+  const rot = tipo === 'u' ? chave : rotuloLoc(ESTADO.L.get(chave) || { cod: chave, nome: '' });
+  ESTADO.ramo = { tipo: tipo, chave: chave, rotulo: rot };
+  aplicar(); mudarAba('bens');
+}
+
+/** Um passe: para cada bem conta em quantas dimensões ele falha — dá o filtrado e as contagens de cada filtro. */
+function aplicar() {
+  const q = normTx(ESTADO.busca).split(' ').filter(Boolean);
+  const r = ESTADO.ramo;
+  ESTADO.base = ESTADO.bens.filter(b => ESTADO.mostrarOcultos || b.vis);
+  const ativos = DIMENSOES.filter(d => ESTADO.filtros[d.k] && ESTADO.filtros[d.k].size);
+  const filtrado = [], porDim = {}; DIMENSOES.forEach(d => porDim[d.k] = []);
+  ESTADO.base.forEach(b => {
+    if (q.length && !q.every(p => b.txtBusca.indexOf(p) >= 0)) return;
+    if (r && (r.tipo === 'u' ? b.pu.indexOf(r.chave) < 0 : b.pl.indexOf(r.chave) < 0)) return;
+    let falhas = 0, qual = null;
+    for (const d of ativos) { if (!ESTADO.filtros[d.k].has(d.v(b) || '(vazio)')) { falhas++; qual = d.k; if (falhas > 1) break; } }
+    if (falhas === 0) { filtrado.push(b); DIMENSOES.forEach(d => porDim[d.k].push(b)); }
+    else if (falhas === 1) porDim[qual].push(b);
+  });
+  ESTADO.filtrado = filtrado; ESTADO.porDim = porDim;
+  DIMENSOES.forEach(d => {
+    const inp = document.querySelector(`.filtro-busca[data-dim="${d.k}"]`);
+    renderOpcoes(d, inp ? inp.value : '');
+    const n = (ESTADO.filtros[d.k] || new Set()).size;
+    const bd = el('badge-' + d.k); if (bd) { bd.textContent = n; bd.classList.toggle('oculto', n === 0); }
+  });
+  const bl = el('btn-limpar'); if (bl) bl.disabled = !(ativos.length || q.length || r);
+  renderChips();
+  if (ESTADO.aba === 'painel' || ESTADO.aba === 'bens') renderAba();
+}
+
+function renderChips() {
+  const partes = [];
+  if (ESTADO.ramo) partes.push(`<span class="chip"><small>${ESTADO.ramo.tipo === 'u' ? 'Unidade e abaixo' : 'Localidade e sublocalidades'}:</small> ${esc(ESTADO.ramo.rotulo)} <button title="Remover" data-k="__ramo">×</button></span>`);
+  Object.keys(ESTADO.filtros).forEach(k => {
+    const s = ESTADO.filtros[k]; if (!s.size) return;
+    const lista = Array.from(s);
+    partes.push(`<span class="chip"><small>${esc(ROTULO_DIM[k] || k)}:</small> ${esc(lista.length <= 2 ? lista.join(', ') : lista.length + ' selecionados')} <button title="Remover" data-k="${k}">×</button></span>`);
+  });
+  if (ESTADO.busca) partes.push(`<span class="chip"><small>Busca:</small> ${esc(ESTADO.busca)} <button data-k="__busca">×</button></span>`);
+  const ocultos = ESTADO.bens.length - ESTADO.bens.filter(b => b.vis).length;
+  partes.push(`<span class="resumo"><b>${fmtInt(ESTADO.filtrado.length)}</b> de ${fmtInt(ESTADO.base.length)} bens${!ESTADO.mostrarOcultos && ocultos ? ` (${fmtInt(ocultos)} em unidades/localidades não exibidas)` : ''}</span>`);
+  htm('chips', partes.join(''));
+  document.querySelectorAll('#chips .chip button').forEach(b => b.addEventListener('click', () => {
+    const k = b.dataset.k;
+    if (k === '__busca') { ESTADO.busca = ''; const i = el('busca'); if (i) i.value = ''; aplicar(); }
+    else if (k === '__ramo') { ESTADO.ramo = null; aplicar(); }
+    else limparFiltro(k);
+  }));
+}
+
+/* ============================================================
+   PAINEL
+   ============================================================ */
+let GRAFICOS = [];
+function soma(lista, f) { let s = 0; lista.forEach(b => { const v = f(b); if (v) s += v; }); return s; }
+function topContagem(lista, f, n, valor) {
+  const m = new Map();
+  lista.forEach(b => { const k = f(b) || '(vazio)'; m.set(k, (m.get(k) || 0) + (valor ? (valor(b) || 0) : 1)); });
+  return Array.from(m.entries()).map(e => ({ r: e[0], v: e[1] })).sort((a, b) => b.v - a.v).slice(0, n || 12);
+}
+/** Barras clicáveis: um clique aplica o filtro daquela dimensão. */
+function barrasClic(itens, dim, fmt) {
+  fmt = fmt || fmtInt;
+  if (!itens.length) return '<div class="vazio">Sem dados</div>';
+  const max = Math.max(1, ...itens.map(i => i.v));
+  return itens.map(i => `<div class="barra-clic" data-dim="${dim}" data-v="${escAttr(i.r)}" title="Filtrar por ${escAttr(i.r)}" style="display:grid; grid-template-columns: minmax(110px, 42%) 1fr auto; gap:8px; align-items:center; margin:4px 0; font-size:12.5px; cursor:pointer">
+      <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap">${esc(i.r)}</span>
+      <span style="background:#EEF2FA; border-radius:4px; height:12px; overflow:hidden"><span style="display:block; height:100%; width:${(i.v / max * 100).toFixed(1)}%; background:var(--azul)"></span></span>
+      <span style="font-family:var(--fonte-dados)">${fmt(i.v)}</span></div>`).join('');
+}
+
+function renderPainel() {
+  const L = ESTADO.filtrado;
+  if (!ESTADO.bens.length) {
+    htm('kpis', ''); htm('graficos', cartao('Base vazia', `<div class="cartao-dica" style="font-size:13px">Ainda não há bens na base. ${ESTADO.admin ? 'Vá à aba <b>Atualizar</b> e importe os relatórios do SIPAC.' : 'Peça ao administrador para importar os relatórios do SIPAC.'}</div>`, '', true));
+    return;
+  }
+  const valor = soma(L, b => b.v), valorEnt = soma(L, b => b.ve);
+  const acaut = L.filter(b => /ACAUTEL/i.test(b.status)), terc = L.filter(b => b.terc), semLoc = L.filter(b => !b.locCod);
+  const unids = new Set(L.map(b => b.unid)), locs = new Set(L.filter(b => b.locCod).map(b => b.locCod));
+  htm('kpis', [
+    kpi('Bens', fmtInt(L.length), 'tombamentos'),
+    kpi('Valor contábil', fmtMoeda(valor), 'entrada ' + fmtMoeda(valorEnt), 'verde'),
+    kpi('Acautelados', fmtInt(acaut.length), fmtInt(new Set(acaut.map(b => b.det).filter(Boolean)).size) + ' detentor(es)', 'ambar'),
+    kpi('Bens de terceiros', fmtInt(terc.length), 'em uso na SPRF/CE', 'roxo'),
+    kpi('Sem localidade', fmtInt(semLoc.length), 'só a unidade informada', semLoc.length ? 'vermelho' : ''),
+    kpi('Unidades / localidades', fmtInt(unids.size) + ' / ' + fmtInt(locs.size), 'com bens', 'ciano')
+  ].join(''));
+  GRAFICOS.forEach(g => { try { g.destroy(); } catch (e) {} }); GRAFICOS = [];
+  htm('graficos', [
+    cartao('Por tipo de material', barrasClic(topContagem(L, b => b.gNome, 14), 'grupo'), 'quantidade — clique para filtrar'),
+    cartao('Valor por tipo de material', barrasClic(topContagem(L, b => b.gNome, 10, b => b.v), 'grupo', fmtMoeda), 'valor contábil'),
+    cartao('Por unidade', barrasClic(topContagem(L, b => b.unid, 14), 'unid'), 'maiores'),
+    cartao('Por localidade', barrasClic(topContagem(L, b => b.locRot, 14), 'loc'), 'maiores'),
+    cartao('Ano de tombamento', '<div style="height:230px"><canvas id="g-ano"></canvas></div>', 'quantidade por ano'),
+    cartao('Estado e status', '<div style="height:230px"><canvas id="g-estado"></canvas></div>', 'conservação/uso'),
+    cartao('Maiores detentores (acautelados)', barrasClic(topContagem(acaut, b => b.det, 10), 'det'), 'bens acautelados por pessoa'),
+    cartao('Responsáveis de localidade', barrasClic(topContagem(L.filter(b => b.resp), b => b.resp, 10), 'resp'), 'bens sob a carga')
+  ].join(''));
+  document.querySelectorAll('#graficos .barra-clic').forEach(x => x.addEventListener('click', () => alternarFiltro(x.dataset.dim, x.dataset.v)));
+  carregarLib('chartjs', 'Chart').then(Chart => {
+    if (ESTADO.aba !== 'painel') return;
+    const anos = new Map(); L.forEach(b => { const a = String(b.dt || '').slice(-4); if (/^\d{4}$/.test(a)) anos.set(a, (anos.get(a) || 0) + 1); });
+    const ks = Array.from(anos.keys()).sort();
+    const c1 = el('g-ano');
+    if (c1) GRAFICOS.push(new Chart(c1, { type: 'bar', data: { labels: ks, datasets: [{ data: ks.map(k => anos.get(k)), backgroundColor: '#1B4A8F' }] },
+      options: { maintainAspectRatio: false, plugins: { legend: { display: false } }, onClick: (e, it) => { if (it.length) alternarFiltro('ano', ks[it[0].index]); } } }));
+    const est = topContagem(L, b => b.estado + (/ACAUTEL/i.test(b.status) ? ' (acautelado)' : ''), 8);
+    const c2 = el('g-estado');
+    if (c2) GRAFICOS.push(new Chart(c2, { type: 'doughnut', data: { labels: est.map(e => e.r), datasets: [{ data: est.map(e => e.v), backgroundColor: ['#1B7F3B', '#A65B00', '#0B2C5C', '#B3261E', '#5B4B8A', '#0E6E8C', '#6B7690', '#F2B705'] }] },
+      options: { maintainAspectRatio: false, plugins: { legend: { position: 'right', labels: { boxWidth: 12, font: { size: 11 } } } } } }));
+  }).catch(() => {});
+}
+
+/* ============================================================
+   BENS: tabela, colunas, CSV, relatório para impressão
+   ============================================================ */
+const COLUNAS = [
+  { k: 'tomb', rot: 'Tombamento', v: b => b.t, padrao: true },
+  { k: 'den', rot: 'Denominação', v: b => b.den, padrao: true },
+  { k: 'grupo', rot: 'Tipo de material', v: b => b.gNome, padrao: true },
+  { k: 'marca', rot: 'Marca', v: b => b.marca, padrao: true },
+  { k: 'modelo', rot: 'Modelo', v: b => b.modelo },
+  { k: 'serie', rot: 'Nº de série', v: b => b.serie },
+  { k: 'unid', rot: 'Unidade', v: b => b.unid, padrao: true },
+  { k: 'loc', rot: 'Localidade', v: b => b.locCod ? (b.locNome || b.locCod) : '', padrao: true },
+  { k: 'locCod', rot: 'Cód. localidade', v: b => b.locCod },
+  { k: 'resp', rot: 'Responsável', v: b => b.resp, padrao: true },
+  { k: 'det', rot: 'Detentor', v: b => b.det, padrao: true },
+  { k: 'lot', rot: 'Lotação do detentor', v: b => b.lot },
+  { k: 'status', rot: 'Status', v: b => b.status, padrao: true },
+  { k: 'estado', rot: 'Estado', v: b => b.estado, padrao: true },
+  { k: 'terc', rot: 'Terceiro', v: b => b.terc ? 'Sim' : '' },
+  { k: 'dt', rot: 'Tombado em', v: b => b.dt, data: true },
+  { k: 'ug', rot: 'UG tombamento', v: b => b.ug },
+  { k: 'termo', rot: 'Termo', v: b => b.termo },
+  { k: 've', rot: 'Valor entrada', v: b => b.ve, num: true },
+  { k: 'v', rot: 'Valor contábil', v: b => b.v, num: true, padrao: true }
+];
+function colunasVisiveis() {
+  const g = lerGuardado(CHAVE_COLS);
+  const sel = g ? g.split(',') : COLUNAS.filter(c => c.padrao).map(c => c.k);
+  const cs = COLUNAS.filter(c => sel.indexOf(c.k) >= 0);
+  return cs.length ? cs : COLUNAS.filter(c => c.padrao);
+}
+function chaveData(s) { const m = String(s || '').match(/(\d{2})\/(\d{2})\/(\d{4})/); return m ? m[3] + m[2] + m[1] : ''; }
+
+function bensOrdenados() {
+  const o = ESTADO.ordem, c = COLUNAS.find(x => x.k === o.col) || COLUNAS[0];
+  const lista = ESTADO.filtrado.slice();
+  lista.sort((a, b) => {
+    let x = c.v(a), y = c.v(b);
+    if (c.num) { x = x || 0; y = y || 0; } else if (c.data) { x = chaveData(x); y = chaveData(y); } else { x = normTx(x); y = normTx(y); }
+    return (x < y ? -1 : x > y ? 1 : 0) * o.dir;
+  });
   return lista;
 }
 
-function renderRegistros() {
-  const cols = ESTADO.dados.colunas || [], lista = registrosFiltrados(), chave = colunaChave();
-  const seta = c => ESTADO.ordem.col === c ? `<span class="ord">${ESTADO.ordem.dir > 0 ? '▲' : '▼'}</span>` : '';
-  htm('tabela-cab', '<tr>' + cols.map(c => `<th data-c="${escAttr(c)}" class="${ESTADO.ordem.col === c ? 'ordenada' : ''}">${esc(c)}${seta(c)}</th>`).join('') + '</tr>');
-  htm('tabela-corpo', lista.slice(0, 2000).map(r => `<tr class="linha" data-k="${escAttr(r[chave])}">` +
-    cols.map(c => `<td>${esc(r[c])}</td>`).join('') + '</tr>').join('') || `<tr><td colspan="${cols.length || 1}"><div class="vazio">Nenhum registro.</div></td></tr>`);
-  txt('tabela-resumo', fmtInt(lista.length) + ' de ' + fmtInt((ESTADO.dados.registros || []).length) + ' registro(s)' + (lista.length > 2000 ? ' — mostrando 2.000' : ''));
+function renderBens() {
+  const cols = colunasVisiveis(), lista = bensOrdenados(), MAX = 1500;
+  const seta = c => ESTADO.ordem.col === c.k ? `<span class="ord">${ESTADO.ordem.dir > 0 ? '▲' : '▼'}</span>` : '';
+  htm('tabela-cab', '<tr>' + cols.map(c => `<th data-c="${c.k}" class="${ESTADO.ordem.col === c.k ? 'ordenada' : ''}">${esc(c.rot)}${seta(c)}</th>`).join('') + '</tr>');
+  htm('tabela-corpo', lista.slice(0, MAX).map(b => `<tr class="linha" data-k="${b.t}"${b.vis ? '' : ' style="opacity:.55" title="Em unidade/localidade não exibida"'}>` +
+    cols.map(c => { const v = c.v(b); return `<td${c.num ? ' style="text-align:right; font-family:var(--fonte-dados)"' : ''}>${c.num ? (v === null || v === undefined || v === '' ? '' : fmtMoeda(v)) : esc(v)}</td>`; }).join('') + '</tr>').join('')
+    || `<tr><td colspan="${cols.length}"><div class="vazio">Nenhum bem com esses filtros.</div></td></tr>`);
+  txt('tabela-resumo', fmtInt(lista.length) + ' bem(ns) • ' + fmtMoeda(soma(lista, b => b.v)) + (lista.length > MAX ? ' — mostrando os ' + fmtInt(MAX) + ' primeiros (use filtros ou exporte)' : ''));
   document.querySelectorAll('#tabela-cab th').forEach(th => th.onclick = () => {
     const c = th.dataset.c;
     ESTADO.ordem = ESTADO.ordem.col === c ? { col: c, dir: -ESTADO.ordem.dir } : { col: c, dir: 1 };
-    renderRegistros();
+    renderBens();
   });
   document.querySelectorAll('#tabela-corpo tr.linha').forEach(tr => tr.onclick = () => abrirFicha(tr.dataset.k));
 }
 
-function abrirFicha(chave) {
-  const cols = ESTADO.dados.colunas || [], ck = colunaChave();
-  const r = (ESTADO.dados.registros || []).find(x => String(x[ck]) === String(chave)); if (!r) return;
-  const corpo = secao('Dados', grade(cols.map(c => [c, r[c]]))) +
-    (ESTADO.admin ? secao('Anotar (administrador)', `<textarea id="nota-texto" class="entrada" rows="3" style="width:100%" placeholder="Texto da anotação"></textarea>
-      <div style="margin-top:8px"><button class="btn amarelo" id="btn-anotar">Gravar anotação</button></div>`) : '');
-  abrirGaveta(`<div class="titulo"><h2>${esc(r[ck] || 'Registro')}</h2><div class="sub">${esc(cols[1] ? r[cols[1]] : '')}</div></div>`, corpo);
-  ouvir('btn-anotar', 'click', () => {
-    const texto = val('nota-texto').trim(); if (!texto) { toast('Escreva a anotação.'); return; }
-    const b = el('btn-anotar'); b.disabled = true; b.textContent = 'Gravando…';
-    const run = servidor('exemploAnotar', res => {
-      b.disabled = false; b.textContent = 'Gravar anotação';
-      if (!res || !res.ok) { toast((res && res.erro) || 'Falha ao gravar.', true); return; }
-      r['Anotações'] = res.anotacoes; toast('Anotação gravada.'); abrirFicha(chave);
-    }, e => { b.disabled = false; b.textContent = 'Gravar anotação'; toast('Erro: ' + (e && e.message ? e.message : e), true); });
-    if (run) run.exemploAnotar(ESTADO.token, chave, texto);
-  });
+function montarMenuColunas() {
+  const m = el('menu-colunas'); if (!m) return;
+  const sel = colunasVisiveis().map(c => c.k);
+  m.innerHTML = COLUNAS.map(c => `<label class="opcao"><input type="checkbox" data-k="${c.k}" ${sel.indexOf(c.k) >= 0 ? 'checked' : ''}><span class="rotulo">${esc(c.rot)}</span></label>`).join('') +
+    '<div style="padding:6px 8px"><button class="link-btn" id="cols-padrao">Voltar ao padrão</button></div>';
+  m.querySelectorAll('input').forEach(i => i.addEventListener('change', () => {
+    const ks = Array.from(m.querySelectorAll('input:checked')).map(x => x.dataset.k);
+    guardar(CHAVE_COLS, ks.join(',')); renderBens();
+  }));
+  ouvir('cols-padrao', 'click', () => { apagar(CHAVE_COLS); montarMenuColunas(); renderBens(); });
 }
 
+function exportarCsv() {
+  const lista = bensOrdenados();
+  const cols = COLUNAS.concat([{ k: 'pu', rot: 'Caminho da unidade', v: b => b.pu.join(' › ') }, { k: 'pl', rot: 'Caminho da localidade', v: b => b.pl.map(c => (ESTADO.L.get(c) || {}).nome || c).join(' › ') }]);
+  baixarCsv('patrimonio_' + new Date().toISOString().substring(0, 10) + '.csv', cols.map(c => c.rot),
+    lista.map(b => cols.map(c => { const v = c.v(b); return c.num ? (v === null || v === undefined ? '' : String(v).replace('.', ',')) : v; })));
+}
+
+/** Relatório agrupado por unidade › localidade, em janela própria para imprimir ou salvar em PDF. */
+function abrirRelatorio() {
+  const lista = bensOrdenados();
+  if (!lista.length) { toast('Nenhum bem para o relatório.'); return; }
+  const grupos = new Map();
+  lista.forEach(b => {
+    const k1 = b.unid || '(sem unidade)', k2 = b.locCod ? rotuloLoc(ESTADO.L.get(b.locCod) || { cod: b.locCod, nome: b.locNome }) : '(sem localidade)';
+    if (!grupos.has(k1)) grupos.set(k1, new Map());
+    const g = grupos.get(k1); if (!g.has(k2)) g.set(k2, []); g.get(k2).push(b);
+  });
+  const filtrosTxt = Array.from(document.querySelectorAll('#chips .chip')).map(c => c.textContent.replace('×', '').trim()).join(' • ') || 'Sem filtros';
+  let corpo = '';
+  Array.from(grupos.keys()).sort().forEach(u => {
+    const g = grupos.get(u); let nU = 0, vU = 0; g.forEach(l => { nU += l.length; vU += soma(l, b => b.v); });
+    const unid = ESTADO.U.get(u);
+    corpo += `<h2>${esc(u)}${unid && unid.cod ? ' (' + esc(unid.cod) + ')' : ''} <small>${fmtInt(nU)} bens • ${fmtMoeda(vU)}${unid && unid.resp ? ' • chefe: ' + esc(unid.resp) : ''}</small></h2>`;
+    Array.from(g.keys()).sort().forEach(lk => {
+      const bs = g.get(lk), l = bs[0].locCod ? ESTADO.L.get(bs[0].locCod) : null;
+      corpo += `<h3>${esc(lk)} <small>${fmtInt(bs.length)} bens${l && l.resp ? ' • responsável: ' + esc(l.resp) : ''}</small></h3>
+        <table><thead><tr><th>Tombamento</th><th>Denominação</th><th>Marca/Modelo</th><th>Nº série</th><th>Estado</th><th>Detentor</th><th class="n">Valor</th></tr></thead><tbody>` +
+        bs.map(b => `<tr><td>${b.t}${b.terc ? ' (T)' : ''}</td><td>${esc(b.den)}</td><td>${esc([b.marca, b.modelo].filter(Boolean).join(' / '))}</td><td>${esc(b.serie)}</td><td>${esc(b.estado)}${/ACAUTEL/i.test(b.status) ? ' / acautelado' : ''}</td><td>${esc(b.det)}</td><td class="n">${b.v === null || b.v === undefined ? '' : fmtMoeda(b.v)}</td></tr>`).join('') + '</tbody></table>';
+    });
+  });
+  const html = `<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><title>Relatório de bens — Patrimônio SPRF/CE</title><style>
+    body{font:11px/1.35 -apple-system,Segoe UI,Roboto,Arial,sans-serif;color:#14213A;margin:18px}
+    .cab{display:flex;align-items:center;gap:12px;border-bottom:3px solid #0B2C5C;padding-bottom:8px;margin-bottom:10px}
+    .brasao{background:#0B2C5C;color:#F2B705;font-weight:800;border-radius:8px;padding:8px 10px;font-size:16px}
+    h1{font-size:16px;margin:0} .sub{color:#5A6883} h2{font-size:13px;background:#0B2C5C;color:#fff;padding:5px 8px;border-radius:4px;margin:16px 0 4px}
+    h2 small,h3 small{font-weight:400;opacity:.85} h3{font-size:12px;margin:10px 0 3px;color:#0B2C5C}
+    table{width:100%;border-collapse:collapse;margin-bottom:4px} th{background:#E8EEFA;text-align:left;padding:3px 5px;font-size:10px} td{padding:2px 5px;border-bottom:1px solid #E1E6EF;vertical-align:top}
+    .n{text-align:right;white-space:nowrap} .barra{margin:8px 0} @media print{.barra{display:none} h2{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
+  </style></head><body><div class="cab"><div class="brasao">PRF</div><div><h1>Relatório de bens patrimoniais</h1><div class="sub">16ª Superintendência — Ceará • emitido em ${new Date().toLocaleString('pt-BR')} • base SIPAC de ${esc(((ESTADO.dados.ultimaImportacao || {}).Bens || {}).quando || '—')}</div></div></div>
+    <div class="sub">Filtros: ${esc(filtrosTxt)}</div><div class="sub"><b>${fmtInt(lista.length)}</b> bens • valor contábil <b>${fmtMoeda(soma(lista, b => b.v))}</b> • (T) = bem de terceiro</div>
+    <div class="barra"><button onclick="print()">Imprimir / salvar em PDF</button></div>${corpo}</body></html>`;
+  const url = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
+  const j = window.open(url, '_blank');
+  if (!j) { const a = document.createElement('a'); a.href = url; a.download = 'relatorio_patrimonio.html'; document.body.appendChild(a); a.click(); a.remove(); toast('O navegador bloqueou a janela; o relatório foi baixado como arquivo.'); }
+  setTimeout(() => URL.revokeObjectURL(url), 120000);
+}
+
+/* ============================================================
+   FICHA DO BEM
+   ============================================================ */
+function badgeBem(b) {
+  const st = /ACAUTEL/i.test(b.status) ? '<span class="badge manutencao">Acautelado</span>' : '<span class="badge disponivel">' + esc(b.status || '—') + '</span>';
+  return st + ` <span class="badge neutro">${esc(b.estado || '—')}</span>` + (b.terc ? ' <span class="badge cedido">Bem de terceiro</span>' : '') + (b.vis ? '' : ' <span class="badge alienado">não exibido</span>');
+}
+
+function abrirFicha(t) {
+  const b = ESTADO.porTomb.get(String(t)); if (!b) return;
+  ESTADO.fichaAberta = b.t;
+  const u = ESTADO.U.get(b.unid), l = b.locCod ? ESTADO.L.get(b.locCod) : null;
+  const camU = caminhoTexto(b.pu, ESTADO.U, (x, k) => k);
+  const camL = b.pl.length ? caminhoTexto(b.pl, ESTADO.L, (x, k) => x ? (x.nome || k) + ' [' + k + ']' : k) : '';
+  htm('gaveta-cab', `<div class="titulo"><h2>${esc(b.den)}</h2>
+      <div class="sub"><b style="font-family:var(--fonte-dados)">${b.t}</b> • ${esc(b.gNome)} • ${badgeBem(b)}</div></div>
+    <button class="gaveta-fechar" onclick="fecharFicha()" title="Fechar (Esc)">×</button>`);
+  htm('gaveta-corpo', `
+    <div class="gaveta-acoes">
+      <button class="btn claro" onclick="copiar('${b.t}')">Copiar tombamento</button>
+      ${b.locCod ? `<button class="btn claro" onclick="fecharFicha(); filtrarRamo('l', '${escAttr(b.locCod)}')">Bens desta localidade</button>` : ''}
+      <button class="btn claro" onclick="fecharFicha(); filtrarRamo('u', '${escAttr(b.unid)}')">Bens da unidade</button>
+      ${b.det ? `<button class="btn claro" onclick="fecharFicha(); definirFiltro('det', '${escAttr(b.det)}'); mudarAba('bens')">Bens deste detentor</button>` : ''}
+    </div>
+    <div class="fotos" style="grid-template-columns:1fr"><div><div class="foto sem" style="aspect-ratio:auto; padding:22px 10px">Fotos do bem<br><small>serão exibidas aqui quando a base de imagens for associada</small></div></div></div>
+    ${secao('Identificação', grade([['Tombamento', b.t], ['Denominação', b.den, '', true], ['Tipo de material', b.g + ' — ' + b.gNome, '', true], ['Código do material', b.cm],
+      ['Marca', b.marca], ['Modelo', b.modelo], ['Nº de série', b.serie], ['Bem de terceiro', b.terc ? 'Sim' : 'Não'], ['UG de tombamento', b.ug]]))}
+    ${secao('Onde está e com quem', grade([['Unidade', b.unid + (u && u.cod ? ' (' + u.cod + ')' : ''), '', true], ['Chefe da unidade', u ? u.resp : ''], ['Hierarquia', camU, '', true],
+      ['Localidade', l ? rotuloLoc(l) : '(sem localidade cadastrada)', '', true], ['Caminho da localidade', camL && b.pl.length > 1 ? camL : '', '', true],
+      ['Responsável pela localidade', b.resp + (l && l.matr ? ' (mat. ' + l.matr + ')' : '')], ['Vigência', l && l.ini ? 'desde ' + l.ini : ''],
+      ['Detentor (acautelado)', b.det], ['Lotação do detentor', b.lot]]))}
+    ${secao('Situação e valores', grade([['Status', b.status], ['Estado', b.estado], ['Tombado em', b.dt], ['Termo', b.termo],
+      ['Valor de entrada', b.ve === null || b.ve === undefined ? '' : fmtMoeda(b.ve)], ['Valor contábil', b.v === null || b.v === undefined ? '' : fmtMoeda(b.v)]]))}
+    <div id="ficha-extra"><div class="vazio">Lendo aquisição, descritores e histórico…</div></div>`);
+  cls('gaveta-fundo', 'aberta', true); cls('gaveta', 'aberta', true);
+  const corpo = el('gaveta-corpo'); if (corpo) corpo.scrollTop = 0;
+  document.body.style.overflow = 'hidden';
+  const run = servidor('fichaBem', r => {
+    if (ESTADO.fichaAberta !== b.t) return;
+    if (!r || !r.ok) { htm('ficha-extra', `<div class="vazio">${esc((r && r.erro) || 'Não foi possível ler o restante da ficha.')}</div>`); return; }
+    const x = r.bem || {};
+    const desc = String(x['Descritores'] || '').split(' | ').filter(Boolean).map(p => { const i = p.indexOf(': '); return i > 0 ? [p.substring(0, i), p.substring(i + 2)] : ['', p]; });
+    htm('ficha-extra',
+      secao('Aquisição e documentos', grade([['Fornecedor', x['Fornecedor']], ['Nota fiscal', x['Nota Fiscal']], ['Empenho', x['Empenho']], ['Termo', x['Termo']],
+        ['Finalidade', x['Finalidade']], ['Depreciável', x['Depreciável']], ['Vida útil (meses)', x['Vida Útil']], ['Garantia até', x['Data Garantia']]])) +
+      (desc.length ? secao('Características (SIPAC)', grade(desc.map(p => [p[0] || 'Informação', p[1]]))) : '') +
+      (x['Observação'] ? secao('Observação', `<div style="white-space:pre-wrap; font-size:13px">${esc(x['Observação'])}</div>`) : '') +
+      secao('Histórico de mudanças', r.historico && r.historico.length
+        ? r.historico.map(h => `<div class="os-item"><b>${esc(h.campo)}</b> <span style="color:var(--tinta-suave)">• ${esc(h.quando)}</span><div class="linha2">${h.antes ? esc(h.antes) + ' → ' : ''}${esc(h.depois)}</div></div>`).join('')
+        : '<div class="nao">Sem mudanças registradas desde a primeira importação.</div>', r.historico && r.historico.length ? r.historico.length + ' registro(s)' : ''));
+  }, () => htm('ficha-extra', '<div class="vazio">Não foi possível ler o restante da ficha.</div>'));
+  if (run) run.fichaBem(ESTADO.token, b.t);
+}
+
+/* ============================================================
+   ESTRUTURA: árvore e pessoas
+   ============================================================ */
+function totaisArvore() {
+  const visiveis = b => ESTADO.mostrarOcultos || b.vis;
+  const tU = new Map(), tL = new Map(), vU = new Map();
+  ESTADO.bens.forEach(b => {
+    if (!visiveis(b)) return;
+    b.pu.forEach(n => { tU.set(n, (tU.get(n) || 0) + 1); vU.set(n, (vU.get(n) || 0) + (b.v || 0)); });
+    b.pl.forEach(c => tL.set(c, (tL.get(c) || 0) + 1));
+  });
+  return { tU: tU, tL: tL, vU: vU };
+}
+
+function renderEstrutura() {
+  document.querySelectorAll('#sub-estrutura .subaba').forEach(b => b.classList.toggle('ativa', b.dataset.sub === ESTADO.subEstrutura));
+  if (ESTADO.subEstrutura === 'pessoas') return renderPessoas();
+  if (!ESTADO.raiz) { htm('estrutura-conteudo', cartao('Estrutura', '<div class="vazio">Importe a hierarquia de unidades na aba Atualizar.</div>', '', true)); return; }
+  const T = totaisArvore();
+  const mostra = x => ESTADO.mostrarOcultos || x.visivel;
+  const htmlLoc = (cod, nivel) => {
+    const l = ESTADO.L.get(cod); if (!l || !mostra(l)) return '';
+    const n = T.tL.get(cod) || 0;
+    const filhos = l.filhos.slice().sort().map(c => htmlLoc(c, nivel + 1)).join('');
+    return `<div class="arv-loc" style="margin-left:${nivel * 16}px">
+      <span class="arv-ico">${filhos ? '▸' : '•'}</span> <a href="#" class="arv-link" data-t="l" data-k="${escAttr(cod)}">${esc(l.nome || cod)}</a>
+      <code>${esc(cod)}</code> <span class="arv-n">${fmtInt(n)}</span>
+      <span class="arv-resp">${esc(l.resp || '')}</span>${l.visivel ? '' : ' <span class="badge alienado">não exibida</span>'}${ehDesativar(l.nome) ? ' <span class="badge atualizar">desativar</span>' : ''}</div>${filhos}`;
+  };
+  const htmlUnid = (nome, nivel) => {
+    const u = ESTADO.U.get(nome); if (!u || !mostra(u)) return '';
+    const n = T.tU.get(nome) || 0;
+    const semLoc = ESTADO.bens.filter(b => b.unid === nome && !b.locCod && (ESTADO.mostrarOcultos || b.vis)).length;
+    const locs = u.locs.slice().sort((a, b) => (ESTADO.L.get(a).nome || a).localeCompare(ESTADO.L.get(b).nome || b, 'pt-BR')).map(c => htmlLoc(c, 1)).join('');
+    const filhos = u.filhos.slice().sort((a, b) => (ESTADO.U.get(a).cod || 'zz' + a).localeCompare(ESTADO.U.get(b).cod || 'zz' + b)).map(f => htmlUnid(f, nivel + 1)).join('');
+    return `<details class="arv-unid" ${nivel < 2 ? 'open' : ''} style="margin-left:${nivel ? 14 : 0}px">
+      <summary><b>${esc(nome)}</b> ${u.cod ? `<code>${esc(u.cod)}</code>` : '<span class="badge atualizar">sem código</span>'}
+        <span class="arv-n">${fmtInt(n)} bens • ${fmtMoeda(T.vU.get(nome) || 0)}</span> ${u.resp ? `<span class="arv-resp">chefe: ${esc(u.resp)}</span>` : ''}
+        ${u.visivel ? '' : '<span class="badge alienado">não exibida</span>'}${ehDesativar(nome) ? ' <span class="badge atualizar">desativar</span>' : ''}
+        <a href="#" class="arv-link link-btn" data-t="u" data-k="${escAttr(nome)}">ver bens</a></summary>
+      <div class="arv-corpo">${locs}${semLoc ? `<div class="arv-loc" style="margin-left:16px; color:var(--tinta-suave)">• (sem localidade cadastrada) <span class="arv-n">${fmtInt(semLoc)}</span></div>` : ''}${filhos}</div></details>`;
+  };
+  const soltas = Array.from(ESTADO.U.values()).filter(u => u.nome !== ESTADO.raiz && (!u.pai || !ESTADO.U.has(u.pai)));
+  htm('estrutura-conteudo', `<div class="cartao largo">
+      <div class="cartao-cab"><h3>Unidades › localidades › sublocalidades</h3><small>número = bens (inclui o que está abaixo) • clique num nome para ver os bens</small></div>
+      <div style="margin-bottom:8px"><button class="btn claro" id="arv-abrir">Abrir tudo</button> <button class="btn claro" id="arv-fechar">Fechar tudo</button>
+        <span class="cartao-dica">${ESTADO.mostrarOcultos ? 'Mostrando também o que está marcado para não exibir.' : 'Unidades e localidades marcadas para não exibir estão ocultas (veja Configurações).'}</span></div>
+      <div class="arvore">${htmlUnid(ESTADO.raiz, 0)}${soltas.map(u => htmlUnid(u.nome, 0)).join('')}</div></div>
+    <style>.arvore summary{cursor:pointer;padding:5px 2px;font-size:13px}.arvore code{font-size:11px;background:#EEF2FA;border-radius:4px;padding:1px 5px;color:var(--azul)}
+      .arv-n{font-family:var(--fonte-dados);font-size:12px;color:var(--tinta-suave);margin:0 6px}.arv-resp{font-size:11.5px;color:var(--tinta-suave)}
+      .arv-loc{font-size:12.5px;padding:3px 0;border-bottom:1px dashed #EEF1F6}.arv-ico{color:var(--tinta-suave)}.arv-unid{border-left:2px solid #E1E6EF;padding-left:6px;margin:2px 0}
+      .arv-link{color:var(--azul);text-decoration:none}.arv-link:hover{text-decoration:underline}</style>`);
+  document.querySelectorAll('.arv-link').forEach(a => a.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); filtrarRamo(a.dataset.t, a.dataset.k); }));
+  ouvir('arv-abrir', 'click', () => document.querySelectorAll('.arvore details').forEach(d => d.open = true));
+  ouvir('arv-fechar', 'click', () => document.querySelectorAll('.arvore details').forEach(d => d.open = false));
+}
+
+function renderPessoas() {
+  const base = ESTADO.bens.filter(b => ESTADO.mostrarOcultos || b.vis);
+  const resp = new Map(), det = new Map();
+  base.forEach(b => {
+    if (b.resp) { const r = resp.get(b.resp) || { n: 0, v: 0, locs: new Set() }; r.n++; r.v += b.v || 0; if (b.locCod) r.locs.add(b.locCod); resp.set(b.resp, r); }
+    if (b.det) { const r = det.get(b.det) || { n: 0, v: 0, lot: b.lot }; r.n++; r.v += b.v || 0; det.set(b.det, r); }
+  });
+  const matr = new Map(); ESTADO.L.forEach(l => { if (l.resp && l.matr) matr.set(normTx(l.resp), l.matr); });
+  const tab = (titulo, mapa, extra, dim) => {
+    const linhas = Array.from(mapa.entries()).sort((a, b) => b[1].n - a[1].n);
+    return `<div class="cartao"><div class="cartao-cab"><h3>${titulo}</h3><small>${fmtInt(linhas.length)} pessoas</small></div>
+      <input class="entrada filtro-pessoas" data-dim="${dim}" placeholder="Buscar nome…" style="width:100%; margin-bottom:8px">
+      <div class="tabela-rol" style="max-height:60vh"><table class="tabela"><thead><tr><th>Nome</th><th>${extra[0]}</th><th style="text-align:right">Bens</th><th style="text-align:right">Valor</th></tr></thead><tbody>` +
+      linhas.map(e => `<tr class="linha pessoa" data-dim="${dim}" data-v="${escAttr(e[0])}" data-busca="${escAttr(normTx(e[0]))}"><td>${esc(e[0])}</td><td>${esc(extra[1](e))}</td><td style="text-align:right; font-family:var(--fonte-dados)">${fmtInt(e[1].n)}</td><td style="text-align:right; font-family:var(--fonte-dados)">${fmtMoeda(e[1].v)}</td></tr>`).join('') +
+      '</tbody></table></div></div>';
+  };
+  htm('estrutura-conteudo', '<div class="grade">' +
+    tab('Responsáveis pela carga das localidades', resp, ['Matrícula • localidades', e => (matr.get(normTx(e[0])) || '—') + ' • ' + e[1].locs.size], 'resp') +
+    tab('Detentores (bens acautelados)', det, ['Lotação', e => e[1].lot || ''], 'det') + '</div>');
+  document.querySelectorAll('tr.pessoa').forEach(tr => tr.addEventListener('click', () => { definirFiltro(tr.dataset.dim, tr.dataset.v); mudarAba('bens'); }));
+  document.querySelectorAll('.filtro-pessoas').forEach(i => i.addEventListener('input', () => {
+    const q = normTx(i.value);
+    document.querySelectorAll(`tr.pessoa[data-dim="${i.dataset.dim}"]`).forEach(tr => tr.classList.toggle('oculto', q && tr.dataset.busca.indexOf(q) < 0));
+  }));
+}
+
+/* ============================================================
+   ATUALIZAR: leitura dos relatórios do SIPAC e gravação em lotes
+   ============================================================ */
+const COLS_BENS = ['Tombamento', 'Bem de Terceiro', 'Denominação', 'Código Material', 'Grupo', 'Marca', 'Modelo', 'Nº de Série',
+  'Estado', 'Status', 'UG Tombamento', 'Unidade Responsável', 'Localidade Código', 'Localidade', 'Responsável Localidade',
+  'Detentor', 'Lotação Detentor', 'Data Tombamento', 'Data Garantia', 'Valor Entrada', 'Valor', 'Nota Fiscal', 'Empenho',
+  'Termo', 'Fornecedor', 'Finalidade', 'Depreciável', 'Vida Útil', 'Observação', 'Descritores', 'Atualizado Em'];
+const OBRIGATORIAS_CG = ['UG Tombamento', 'Unidade Responsável', 'Localidade', 'Responsável Localidade', 'Tombamento', 'Data Tombamento',
+  'Código Material', 'Denominação', 'Marca', 'Estado', 'Status', 'Detentor', 'Lotação Dententor', 'Termo', 'Valor Entrada', 'Valor'];
+
+function agoraBR() { const d = new Date(), p = n => ('0' + n).slice(-2); return p(d.getDate()) + '/' + p(d.getMonth() + 1) + '/' + d.getFullYear() + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()); }
+function numSipac(v) { const t = String(v || '').replace(/R\$\s*/, '').replace(/\./g, '').replace(',', '.').trim(); const n = parseFloat(t); return isNaN(n) ? null : n; }
+
+/** Separa "CÓDIGO - NOME" usando os códigos conhecidos (há códigos com " - ", ex.: "LAP - FULANO"). */
+function separarLocalidade(v, codigos) {
+  v = String(v || '').trim(); if (!v) return ['', ''];
+  let melhor = '';
+  codigos.forEach(k => { if (k.length > melhor.length && (v === k || v.indexOf(k + ' - ') === 0)) melhor = k; });
+  const cod = melhor || v.split(' - ')[0].trim();
+  return [cod, v.substring(cod.length).replace(/^\s*-\s*/, '').trim()];
+}
+
+/**
+ * Relatório 1 — Consulta Geral de Bens (Planilha): CSV ";" UTF-8, todos os campos entre aspas.
+ * Devolve as linhas já na ordem de COLS_BENS.
+ */
+function lerCsvBens(texto, codigosLoc, quando) {
+  texto = String(texto || '').replace(/^\uFEFF/, '');
+  const linhas = texto.split(/\r?\n/);
+  const tira = s => String(s || '').replace(/^"/, '').replace(/"$/, '').replace(/""/g, '"').replace(/\t/g, ' ').trim();
+  const H = (linhas[0] || '').split(';').map(tira);
+  const faltam = OBRIGATORIAS_CG.filter(c => H.indexOf(c) < 0);
+  if (faltam.length) return { erro: 'Este arquivo não parece ser a Consulta Geral de Bens em Planilha. Faltam as colunas: ' + faltam.join(', ') + '.' };
+  const i = n => H.indexOf(n);
+  const iMarca = H.lastIndexOf('Marca');
+  const iDescIni = Math.max(i('Observação') + 1, 0), iDescFim = iMarca;
+  const ignorar = c => !c || /^nao usar/i.test(c) || /reutilizar/i.test(c) || c === 'MODELO' || c === 'Nº DE SERIE';
+  const saida = [], erros = [], vistos = new Set(), dup = [];
+  for (let n = 1; n < linhas.length; n++) {
+    if (!linhas[n].trim()) continue;
+    const f = linhas[n].split(';').map(tira);
+    if (f.length !== H.length) { erros.push('linha ' + (n + 1) + ': ' + f.length + ' campos (esperado ' + H.length + ')'); continue; }
+    const tb = (f[i('Tombamento')].match(/\d{10}/) || [''])[0];
+    if (!tb) { erros.push('linha ' + (n + 1) + ': tombamento ilegível "' + f[i('Tombamento')] + '"'); continue; }
+    if (vistos.has(tb)) { dup.push(tb); continue; }
+    vistos.add(tb);
+    const loc = separarLocalidade(f[i('Localidade')], codigosLoc);
+    const cm = f[i('Código Material')].replace(/\D/g, '');
+    const garantia = /^\d{2}\/\d{2}\/\d{4}$/.test(f[i('Data Garantia')] || '') && !/1800$/.test(f[i('Data Garantia')]) ? f[i('Data Garantia')] : '';
+    const desc = [];
+    for (let k = iDescIni; k < iDescFim; k++) if (!ignorar(H[k]) && f[k]) desc.push(H[k].trim() + ': ' + f[k]);
+    const forn = f[i('Fornecedor')] || ''; const pega = n => i(n) >= 0 ? f[i(n)] : '';
+    saida.push([tb, /TERCEIRO/i.test(f[i('Tombamento')]) ? 'SIM' : '', f[i('Denominação')], cm, cm.substring(0, 4), f[iMarca], pega('MODELO'), pega('Nº DE SERIE'),
+      f[i('Estado')], f[i('Status')], f[i('UG Tombamento')], f[i('Unidade Responsável')], loc[0], loc[1], f[i('Responsável Localidade')],
+      f[i('Detentor')], f[i('Lotação Dententor')], f[i('Data Tombamento')], garantia, numSipac(f[i('Valor Entrada')]), numSipac(f[i('Valor')]),
+      pega('Nota Fiscal'), pega('Empenho'), f[i('Termo')], /^n[ãa]o informad/i.test(forn) ? '' : forn, pega('Finalidade'),
+      pega('Depreciável/Amortizável'), pega('Vida Útil'), pega('Observação'), desc.join(' | '), quando]);
+  }
+  return { linhas: saida, erros: erros, duplicados: dup, colunas: H.length };
+}
+
+/** Relatório 2 — Localidades (Planilha .xls) já convertido em linhas pelo SheetJS. */
+function lerLocalidadesLinhas(rows) {
+  const h = rows.findIndex(r => String(r[0]).trim() === 'Localidade' && /Unidade Respons/i.test(String(r[1])));
+  if (h < 0) return { erro: 'Não achei o cabeçalho "Localidade | Unidade Responsável | …". Gere em Patrimônio → Cadastros → Localidade → Listar/Alterar → Planilha.' };
+  const saida = [], erros = [];
+  rows.slice(h + 1).forEach((r, k) => {
+    const loc = String(r[0] || '').trim(); if (!loc) return;
+    const m = loc.match(/^(.*)\(([^()]*)\)\s*$/);
+    if (!m) { erros.push('linha ' + (h + k + 2) + ': localidade sem código "' + loc + '"'); return; }
+    const u = String(r[1] || '').trim().match(/^(.*)\(([\d.]+)\)\s*$/);
+    const p = String(r[3] || '').trim().match(/^(.*)\((\d+)\)\s*$/);
+    const fim = String(r[5] || '').trim();
+    saida.push([m[2].trim(), m[1].trim(), u ? u[1].trim() : String(r[1] || '').trim(), u ? u[2] : '', p ? p[1].trim() : String(r[3] || '').trim(), p ? p[2] : '', String(r[4] || '').trim(), fim === '-' ? '' : fim]);
+  });
+  return { linhas: saida, erros: erros };
+}
+
+/** Relatório 3 — Hierarquia de Unidades: texto da página (Ctrl+A, Ctrl+C) ou HTML salvo. */
+function lerHierarquia(texto) {
+  const ls = String(texto || '').split(/\r?\n/).map(s => s.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const tipo = ls.some(l => /HIERARQUIA OR[ÇC]AMENT/i.test(l)) ? 'Orçamentária' : ls.some(l => /HIERARQUIA ORGANIZACIONAL/i.test(l)) ? 'Organizacional' : '';
+  const saida = [];
+  for (let k = 0; k < ls.length; k++) {
+    const m = ls[k].match(/^(\d+(?:\.\d+)*)\s+-\s+(.+)$/);
+    if (!m) continue;
+    const r = (ls[k + 1] || '').match(/^Respons[áa]vel:\s*(.*)$/i);
+    saida.push([m[1], m[2].trim(), r ? r[1].trim() : '', tipo]);
+  }
+  if (!saida.length) return { erro: 'Não achei unidades no texto. Cole a página inteira do relatório (linhas "10.16 - …" seguidas de "Responsável: …").' };
+  return { linhas: saida, tipo: tipo };
+}
+
+/** Compara a planilha nova com a base atual, pelo tombamento. */
+const CAMPOS_DIFF = [['Denominação', 2, 'den'], ['Unidade Responsável', 11, 'unid'], ['Localidade', 12, 'locCod'], ['Responsável Localidade', 14, 'resp'],
+  ['Detentor', 15, 'det'], ['Status', 9, 'status'], ['Estado', 8, 'estado'], ['Valor', 20, 'v']];
+function compararBens(linhas, atuais, quando) {
+  const novosT = new Set(linhas.map(l => l[0]));
+  const historico = [], porCampo = {};
+  let novos = 0, alterados = 0;
+  const inicial = atuais.size === 0;
+  linhas.forEach(l => {
+    const b = atuais.get(l[0]);
+    if (!b) { novos++; if (!inicial) historico.push([quando, l[0], 'Entrou na base', '', l[2] + ' • ' + l[11]]); return; }
+    let mudou = false;
+    CAMPOS_DIFF.forEach(c => {
+      let antes = b[c[2]], depois = l[c[1]];
+      if (c[2] === 'v') { if (Math.abs((antes || 0) - (depois || 0)) < 0.01) return; antes = antes === null || antes === undefined ? '' : fmtMoeda(antes); depois = depois === null ? '' : fmtMoeda(depois); }
+      else { antes = String(antes || ''); depois = String(depois || ''); if (antes === depois) return; }
+      if (c[2] === 'locCod') { const la = ESTADO.L.get(antes); antes = antes ? (la ? la.nome + ' [' + antes + ']' : antes) : '(sem localidade)'; depois = depois ? l[13] + ' [' + depois + ']' : '(sem localidade)'; }
+      historico.push([quando, l[0], c[0], antes, depois]); porCampo[c[0]] = (porCampo[c[0]] || 0) + 1; mudou = true;
+    });
+    if (mudou) alterados++;
+  });
+  const sairam = [];
+  atuais.forEach((b, t) => { if (!novosT.has(t)) { sairam.push(b); historico.push([quando, t, 'Saiu da base', b.den + ' • ' + b.unid, '']); } });
+  return { novos: novos, alterados: alterados, sairam: sairam, historico: historico, porCampo: porCampo, inicial: inicial };
+}
+
+/* ----- tela ----- */
+const RELATORIOS = [
+  { id: 'Unidades', titulo: '1. Estrutura de unidades (Hierarquia Orçamentária)', quando: 'Quando mudar a estrutura ou a chefia de alguma unidade.',
+    passos: ['No SIPAC, menu <b>Requisições</b> (ou o endereço <code>/sipac/relUnidadesHierarquia.do</code>) → <b>Unidades Organizacionais/Orçamentárias</b>.',
+      'Unidade Raiz: <b>SUPERINTENDENCIA NO CEARA/CE (10.16)</b>.',
+      'Marque <b>Listar responsáveis pelas unidades</b> e escolha <b>Hierarquia Orçamentária</b> (a organizacional não traz Recolhimento, Apuração, Almoxarifado e GMR).',
+      'Gere o relatório, selecione a página inteira (<b>Ctrl+A</b>, <b>Ctrl+C</b>) e cole no quadro abaixo — ou salve a página e envie o arquivo .html.'],
+    arquivo: 'texto colado ou .html', aceita: '.html,.htm,.txt' },
+  { id: 'Localidades', titulo: '2. Localidades e responsáveis', quando: 'A cada atualização (leva segundos).',
+    passos: ['No SIPAC, módulo <b>Patrimônio</b> → <b>Cadastros</b> → <b>Localidade</b> → <b>Listar/Alterar</b>.',
+      'Marque só <b>Apenas Ativas</b> (deixe "Localidades com Divergência de Responsabilidade" desmarcado).',
+      'Formato <b>Planilha</b> → Buscar. Baixa um arquivo <b>.xls</b> (cerca de 45 KB, ~180 localidades).'],
+    arquivo: '.xls', aceita: '.xls,.xlsx' },
+  { id: 'Bens', titulo: '3. Bens — Consulta Geral (relatório principal)', quando: 'A cada atualização. O SIPAC leva ~4 minutos para gerar.',
+    passos: ['No SIPAC, módulo <b>Patrimônio</b> → <b>Consultas</b> → <b>Consulta Geral</b>.',
+      'Abra <b>Informações Relativas à Localização do Bem</b>: marque <b>Unidade Responsável</b>, digite <b>SUPERINTENDENCIA NO CEARA</b> e escolha <b>SUPERINTENDENCIA NO CEARA/CE (10.16)</b> na lista; marque <b>Incluir Unidades Vinculadas à Unidade Responsável</b>.',
+      'Em <b>Outras Informações</b>, marque <b>Sem Bens Alienados</b>. <u>Não</u> use o filtro "Unidade Gestora de Tombamento" (deixaria de fora os bens tombados pela Sede, PRF e outras SR).',
+      'Ordenar por <b>Nº Tombamento</b>, Agrupar por <b>Unidade Responsável</b>, Formato de Saída <b>Planilha</b> → Buscar. Baixa um <b>.csv</b> de ~10 MB.'],
+    arquivo: '.csv', aceita: '.csv' }
+];
+
+function renderAtualizar() {
+  const ult = ESTADO.dados.ultimaImportacao || {};
+  const cartoes = RELATORIOS.map(r => {
+    const u = ult[r.id];
+    return `<div class="acao-cartao" style="margin-bottom:14px">
+      <h4>${r.titulo}</h4>
+      <div class="desc">${r.quando} Última importação: <b>${u ? esc(u.quando) + ' • ' + fmtInt(Number(u.linhas)) + ' linhas • ' + esc(u.quem) : 'nunca'}</b></div>
+      <ol style="font-size:13px; margin:6px 0 10px 18px; padding:0">${r.passos.map(p => `<li style="margin:3px 0">${p}</li>`).join('')}</ol>
+      ${r.id === 'Unidades' ? '<textarea id="imp-texto-Unidades" class="entrada" rows="4" style="width:100%; font-size:12px" placeholder="Cole aqui o texto da página do relatório…"></textarea>' : ''}
+      <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:6px">
+        <input type="file" id="imp-arq-${r.id}" accept="${r.aceita}">
+        <button class="btn amarelo" id="imp-ler-${r.id}">Ler e conferir</button>
+        <span class="cartao-dica">arquivo esperado: ${r.arquivo}</span>
+      </div>
+      <div id="imp-saida-${r.id}" style="margin-top:10px"></div>
+    </div>`;
+  }).join('');
+  const hist = (ESTADO.dados.importacoes || []).map(l => `<tr><td>${esc(l[0])}</td><td>${esc(l[2])}</td><td>${esc(l[3])}</td><td style="text-align:right">${fmtInt(Number(l[4]))}</td><td style="text-align:right">${fmtInt(Number(l[5]))}</td><td style="text-align:right">${fmtInt(Number(l[6]))}</td><td style="text-align:right">${fmtInt(Number(l[7]))}</td><td>${esc(l[8])}</td><td>${esc(l[1])}</td></tr>`).join('');
+  htm('atualizar-conteudo', `<div class="grade" style="grid-template-columns: minmax(0, 2fr) minmax(0, 1fr)">
+    <div>${cartao('Atualizar a base com os relatórios do SIPAC', `<div class="cartao-dica" style="font-size:13px; margin-bottom:12px">São <b>3 arquivos</b>, importados na ordem abaixo. Cada um é lido e conferido aqui no navegador; nada é gravado antes de você ver o resumo e confirmar. Os bens são enviados em lotes de poucos segundos cada (sem risco de tempo esgotado).</div>` + cartoes, '', true)}</div>
+    <div>${cartao('Últimas importações', `<div class="tabela-rol" style="max-height:70vh"><table class="tabela"><thead><tr><th>Quando</th><th>Tipo</th><th>Arquivo</th><th>Linhas</th><th>Novos</th><th>Saíram</th><th>Alter.</th><th>Situação</th><th>Quem</th></tr></thead><tbody>${hist || '<tr><td colspan="9"><div class="vazio">Nenhuma ainda.</div></td></tr>'}</tbody></table></div>` +
+      (ESTADO.dados.meta.urlBase ? `<div class="cartao-dica" style="margin-top:8px"><a href="${escAttr(ESTADO.dados.meta.urlBase)}" target="_blank" rel="noopener">Abrir a planilha base</a></div>` : ''), '')}</div></div>`);
+  RELATORIOS.forEach(r => ouvir('imp-ler-' + r.id, 'click', () => lerRelatorio(r.id)));
+}
+
+function lerArquivoTexto(arq) { return arq.text ? arq.text() : new Promise((ok, f) => { const fr = new FileReader(); fr.onload = () => ok(fr.result); fr.onerror = f; fr.readAsText(arq, 'utf-8'); }); }
+function lerArquivoBuffer(arq) { return arq.arrayBuffer ? arq.arrayBuffer() : new Promise((ok, f) => { const fr = new FileReader(); fr.onload = () => ok(fr.result); fr.onerror = f; fr.readAsArrayBuffer(arq); }); }
+
+async function lerRelatorio(tipo) {
+  const saida = 'imp-saida-' + tipo, inp = el('imp-arq-' + tipo), arq = inp && inp.files && inp.files[0];
+  htm(saida, '<div class="vazio">Lendo…</div>');
+  try {
+    if (tipo === 'Unidades') {
+      let texto = val('imp-texto-Unidades');
+      if (arq) { texto = await lerArquivoTexto(arq); if (/<html|<body/i.test(texto)) texto = new DOMParser().parseFromString(texto, 'text/html').body.innerText; }
+      const r = lerHierarquia(texto);
+      if (r.erro) { htm(saida, `<div class="chip-falta">${esc(r.erro)}</div>`); return; }
+      const atuais = new Set((ESTADO.dados.unidades || []).map(u => u[0])), novos = new Set(r.linhas.map(u => u[0]));
+      const ent = r.linhas.filter(u => !atuais.has(u[0])), sai = (ESTADO.dados.unidades || []).filter(u => !novos.has(u[0]));
+      ESTADO.importacao.Unidades = { linhas: r.linhas, resumo: { arquivo: arq ? arq.name : 'texto colado', novos: ent.length, sairam: sai.length, alterados: 0, detalhe: 'Hierarquia ' + (r.tipo || '?') } };
+      htm(saida, `<div style="font-size:13px"><b>${fmtInt(r.linhas.length)} unidades</b> (hierarquia ${esc(r.tipo || 'não identificada')}) • novas: ${ent.length} • fora da lista nova: ${sai.length}
+        ${r.tipo !== 'Orçamentária' ? '<div class="chip-falta">Atenção: use a Hierarquia Orçamentária — a organizacional não traz todas as unidades com bens.</div>' : ''}
+        ${ent.length ? '<div class="cartao-dica">Novas: ' + esc(ent.map(u => u[0] + ' ' + u[1]).join('; ')) + '</div>' : ''}
+        ${sai.length ? '<div class="cartao-dica">Saem: ' + esc(sai.map(u => u[0] + ' ' + u[1]).join('; ')) + '</div>' : ''}
+        <div style="margin-top:8px"><button class="btn amarelo" id="imp-gravar-Unidades">Gravar unidades</button></div></div>`);
+      ouvir('imp-gravar-Unidades', 'click', () => gravarTabela('Unidades'));
+    } else if (tipo === 'Localidades') {
+      if (!arq) { htm(saida, '<div class="chip-falta">Escolha o arquivo .xls.</div>'); return; }
+      const XLSX = await carregarLib('xlsx', 'XLSX');
+      const wb = XLSX.read(await lerArquivoBuffer(arq), { type: 'array' });
+      const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: false, defval: '' });
+      const r = lerLocalidadesLinhas(rows);
+      if (r.erro) { htm(saida, `<div class="chip-falta">${esc(r.erro)}</div>`); return; }
+      const atuais = new Map((ESTADO.dados.localidades || []).map(l => [l[0], l])), novos = new Set(r.linhas.map(l => l[0]));
+      const ent = r.linhas.filter(l => !atuais.has(l[0])), sai = (ESTADO.dados.localidades || []).filter(l => !novos.has(l[0]));
+      const trocaResp = r.linhas.filter(l => atuais.has(l[0]) && normTx(atuais.get(l[0])[4]) !== normTx(l[4]));
+      ESTADO.importacao.Localidades = { linhas: r.linhas, resumo: { arquivo: arq.name, novos: ent.length, sairam: sai.length, alterados: trocaResp.length, detalhe: trocaResp.slice(0, 20).map(l => l[0] + ': ' + atuais.get(l[0])[4] + ' → ' + l[4]).join('; ') } };
+      htm(saida, `<div style="font-size:13px"><b>${fmtInt(r.linhas.length)} localidades</b> • novas: ${ent.length} • saíram: ${sai.length} • responsável trocado: ${trocaResp.length}
+        ${r.erros.length ? '<div class="chip-falta">' + esc(r.erros.slice(0, 5).join('; ')) + '</div>' : ''}
+        ${trocaResp.length ? '<div class="cartao-dica">' + esc(trocaResp.slice(0, 15).map(l => (l[1] || l[0]) + ': ' + atuais.get(l[0])[4] + ' → ' + l[4]).join('; ')) + '</div>' : ''}
+        <div style="margin-top:8px"><button class="btn amarelo" id="imp-gravar-Localidades">Gravar localidades</button></div></div>`);
+      ouvir('imp-gravar-Localidades', 'click', () => gravarTabela('Localidades'));
+    } else {
+      if (!arq) { htm(saida, '<div class="chip-falta">Escolha o arquivo .csv.</div>'); return; }
+      const codigos = Array.from(new Set((ESTADO.dados.localidades || []).map(l => l[0]).concat(Array.from(ESTADO.L.keys()))));
+      const quando = agoraBR();
+      const r = lerCsvBens(await lerArquivoTexto(arq), codigos, quando);
+      if (r.erro) { htm(saida, `<div class="chip-falta">${esc(r.erro)}</div>`); return; }
+      if (!r.linhas.length) { htm(saida, '<div class="chip-falta">Nenhum bem lido no arquivo.</div>'); return; }
+      const dif = compararBens(r.linhas, ESTADO.porTomb, quando);
+      ESTADO.importacao.Bens = { linhas: r.linhas, dif: dif, resumo: { arquivo: arq.name, linhas: r.linhas.length, novos: dif.novos, sairam: dif.sairam.length, alterados: dif.alterados,
+        detalhe: Object.keys(dif.porCampo).map(k => k + ': ' + dif.porCampo[k]).join('; ') + (r.erros.length ? ' | ' + r.erros.length + ' linha(s) com erro' : '') } };
+      const amostra = dif.historico.filter(h => !/Entrou|Saiu/.test(h[2])).slice(0, 150);
+      htm(saida, `<div style="font-size:13px">
+        <b>${fmtInt(r.linhas.length)} bens</b> lidos (${r.colunas} colunas) • ${dif.inicial ? '<b>carga inicial</b>' : `novos: <b>${fmtInt(dif.novos)}</b> • saíram: <b>${fmtInt(dif.sairam.length)}</b> • com alteração: <b>${fmtInt(dif.alterados)}</b>`}
+        ${r.erros.length ? `<div class="chip-falta">${r.erros.length} linha(s) ignorada(s): ${esc(r.erros.slice(0, 4).join('; '))}</div>` : ''}
+        ${r.duplicados.length ? `<div class="chip-falta">${r.duplicados.length} tombamento(s) repetido(s) no arquivo (mantida a 1ª linha).</div>` : ''}
+        ${Object.keys(dif.porCampo).length ? '<div class="cartao-dica">Mudanças por campo: ' + esc(Object.keys(dif.porCampo).map(k => k + ' ' + dif.porCampo[k]).join(' • ')) + '</div>' : ''}
+        ${dif.sairam.length ? `<details style="margin-top:6px"><summary>Bens que saíram (${dif.sairam.length})</summary><div class="lote-itens">${dif.sairam.slice(0, 300).map(b => `<div>${b.t} — ${esc(b.den)} • ${esc(b.unid)}</div>`).join('')}</div></details>` : ''}
+        ${amostra.length ? `<details style="margin-top:6px"><summary>Alterações (mostrando ${amostra.length})</summary><div class="lote-itens">${amostra.map(h => `<div><b>${h[1]}</b> ${esc(h[2])}: ${esc(h[3])} → ${esc(h[4])}</div>`).join('')}</div></details>` : ''}
+        <div style="margin-top:10px"><button class="btn amarelo" id="imp-gravar-Bens">Gravar na base</button></div>
+        <div class="lote-progresso oculto" id="imp-prog"><div class="lote-barra"><div class="preench" id="imp-prog-barra" style="width:0%"></div></div><div class="cartao-dica" id="imp-prog-txt"></div></div></div>`);
+      ouvir('imp-gravar-Bens', 'click', gravarBens);
+    }
+  } catch (e) { htm(saida, `<div class="chip-falta">Falha ao ler: ${esc(e && e.message ? e.message : e)}</div>`); }
+}
+
+function chamar(nome) {
+  const args = Array.prototype.slice.call(arguments, 1);
+  return new Promise((ok, falha) => {
+    const run = servidor(nome, r => (r && r.ok) ? ok(r) : falha(new Error((r && r.erro) || 'Falha em ' + nome)), e => falha(e));
+    if (run) run[nome].apply(run, [ESTADO.token].concat(args)); else falha(new Error('Função ' + nome + ' indisponível no servidor.'));
+  });
+}
+async function comRetentativa(fn, vezes) {
+  for (let k = 0; ; k++) { try { return await fn(); } catch (e) { if (k >= (vezes || 2)) throw e; await new Promise(r => setTimeout(r, 1500 * (k + 1))); } }
+}
+
+async function gravarTabela(tipo) {
+  const imp = ESTADO.importacao[tipo]; if (!imp) return;
+  const b = el('imp-gravar-' + tipo); if (b) { b.disabled = true; b.textContent = 'Gravando…'; }
+  try {
+    const r = await chamar('importarTabela', tipo, imp.linhas, imp.resumo);
+    toast(tipo + ': ' + fmtInt(r.linhas) + ' linhas gravadas.');
+    carregar(true);
+  } catch (e) { toast('Erro ao gravar ' + tipo + ': ' + e.message, true); if (b) { b.disabled = false; b.textContent = 'Gravar ' + tipo.toLowerCase(); } }
+}
+
+async function gravarBens() {
+  const imp = ESTADO.importacao.Bens; if (!imp) return;
+  const b = el('imp-gravar-Bens'); if (b) { b.disabled = true; b.textContent = 'Gravando…'; }
+  cls('imp-prog', 'oculto', false);
+  const prog = (feito, total, msg) => { const e = el('imp-prog-barra'); if (e) e.style.width = (total ? feito / total * 100 : 0).toFixed(1) + '%'; txt('imp-prog-txt', msg); };
+  try {
+    const ini = await chamar('iniciarImportacaoBens', imp.resumo.arquivo, imp.linhas.length);
+    const tam = Math.min(ini.lote || 2000, 2000), total = imp.linhas.length;
+    for (let k = 0; k < total; k += tam) {
+      prog(k, total, 'Enviando bens ' + fmtInt(k + 1) + '–' + fmtInt(Math.min(k + tam, total)) + ' de ' + fmtInt(total) + '…');
+      await comRetentativa(() => chamar('enviarLoteBens', ini.aba, k, imp.linhas.slice(k, k + tam)), 2);
+    }
+    const h = imp.dif.historico;
+    for (let k = 0; k < h.length; k += 4000) {
+      prog(total, total, 'Gravando histórico de mudanças (' + fmtInt(Math.min(k + 4000, h.length)) + ' de ' + fmtInt(h.length) + ')…');
+      await comRetentativa(() => chamar('enviarHistorico', h.slice(k, k + 4000)), 2);
+    }
+    prog(total, total, 'Conferindo e trocando a base…');
+    const fim = await chamar('concluirImportacaoBens', ini.aba, imp.resumo);
+    prog(total, total, 'Pronto: ' + fmtInt(fim.linhas) + ' bens na base.');
+    toast('Base atualizada: ' + fmtInt(fim.linhas) + ' bens.');
+    ESTADO.importacao.Bens = null;
+    setTimeout(() => carregar(true), 800);
+  } catch (e) {
+    prog(0, 1, 'Falhou: ' + e.message + ' — a base anterior continua valendo. Pode tentar de novo.');
+    toast('Erro na importação: ' + e.message, true);
+    if (b) { b.disabled = false; b.textContent = 'Tentar de novo'; }
+  }
+}
+
+/* ============================================================
+   CONFIGURAÇÕES: exibir/ocultar e reposicionar unidades e localidades
+   ============================================================ */
+function renderConfig() {
+  document.querySelectorAll('#sub-config .subaba').forEach(b => b.classList.toggle('ativa', b.dataset.sub === ESTADO.subConfig));
+  const ehU = ESTADO.subConfig === 'unidades';
+  const T = { u: new Map(), l: new Map() };
+  ESTADO.bens.forEach(b => { b.pu.forEach(n => T.u.set(n, (T.u.get(n) || 0) + 1)); b.pl.forEach(c => T.l.set(c, (T.l.get(c) || 0) + 1)); });
+  let linhas;
+  if (ehU) {
+    linhas = Array.from(ESTADO.U.values()).sort((a, b) => (a.cod || 'zz' + a.nome).localeCompare(b.cod || 'zz' + b.nome)).map(u => {
+      const pad = u.paiPadrao || '', atual = u.pai !== u.paiPadrao ? u.pai : '';
+      return `<tr data-k="${escAttr(u.nome)}" data-busca="${escAttr(normTx(u.nome + ' ' + u.cod))}">
+        <td><code>${esc(u.cod || '—')}</code></td><td>${esc(u.nome)} ${ehDesativar(u.nome) ? '<span class="badge atualizar">desativar</span>' : ''}${u.semCodigo ? ' <span class="badge atualizar">fora da hierarquia</span>' : ''}</td>
+        <td>${esc(u.resp)}</td><td style="text-align:right">${fmtInt(u.diretos)} / ${fmtInt(T.u.get(u.nome) || 0)}</td>
+        <td style="text-align:center"><input type="checkbox" class="cfg-exibir" ${u.exibir ? 'checked' : ''}></td>
+        <td>${u.nome === ESTADO.raiz ? '<span class="cartao-dica">raiz</span>' : `<input class="entrada cfg-mae" list="dl-unid" value="${escAttr(atual)}" placeholder="${escAttr(pad ? 'padrão: ' + pad : '')}" style="width:100%; min-width:300px; padding:5px 8px; font-size:12px">`}</td>
+        <td><input class="entrada cfg-obs" value="${escAttr(u.obs)}" style="width:100%; min-width:160px; padding:5px 8px; font-size:12px"></td></tr>`;
+    }).join('');
+  } else {
+    linhas = Array.from(ESTADO.L.values()).sort((a, b) => (a.unid + a.cod).localeCompare(b.unid + b.cod)).map(l => {
+      const c = (ESTADO.dados.cfgLoc || []).find(r => r[0] === l.cod);
+      return `<tr data-k="${escAttr(l.cod)}" data-nome="${escAttr(l.nome)}" data-busca="${escAttr(normTx(l.cod + ' ' + l.nome + ' ' + l.unid + ' ' + l.resp))}">
+        <td><code>${esc(l.cod)}</code></td><td>${esc(l.nome)} ${ehDesativar(l.nome) ? '<span class="badge atualizar">desativar</span>' : ''}${l.foraDoRelatorio ? ' <span class="badge atualizar">fora do relatório</span>' : ''}</td>
+        <td>${esc(l.resp)}</td><td style="text-align:right">${fmtInt(l.diretos)} / ${fmtInt(T.l.get(l.cod) || 0)}</td>
+        <td style="text-align:center"><input type="checkbox" class="cfg-exibir" ${l.exibir ? 'checked' : ''}></td>
+        <td><input class="entrada cfg-mae" list="dl-loc" value="${escAttr(c && c[3] ? c[3] : '')}" placeholder="${escAttr(l.maePadrao ? 'padrão: ' + l.maePadrao : '(1º nível)')}" style="width:100%; min-width:170px; padding:5px 8px; font-size:12px"></td>
+        <td><input class="entrada cfg-unid" list="dl-unid" value="${escAttr(c && c[4] ? c[4] : '')}" placeholder="${escAttr('atual: ' + l.unid)}" style="width:100%; min-width:280px; padding:5px 8px; font-size:12px"></td>
+        <td><input class="entrada cfg-obs" value="${escAttr(l.obs)}" style="width:100%; min-width:160px; padding:5px 8px; font-size:12px"></td></tr>`;
+    }).join('');
+  }
+  const dlU = '<datalist id="dl-unid">' + Array.from(ESTADO.U.keys()).sort().map(n => `<option value="${escAttr(n)}">`).join('') + '</datalist>';
+  const dlL = '<datalist id="dl-loc">' + Array.from(ESTADO.L.values()).map(l => `<option value="${escAttr(l.cod)}">${esc(l.nome)}</option>`).join('') + '</datalist>';
+  htm('config-conteudo', `<div class="cartao largo">
+    <div class="cartao-cab"><h3>${ehU ? 'Unidades' : 'Localidades'}: exibir e posicionar</h3><small>bens: diretos / com o que está abaixo</small></div>
+    <div class="cartao-dica" style="font-size:12.5px; margin-bottom:8px">Desmarque <b>Exibir</b> para tirar ${ehU ? 'a unidade (e tudo abaixo dela)' : 'a localidade (e suas sublocalidades)'} do painel, da tabela e da árvore — os bens continuam na base e aparecem com "Exibir tudo".
+      Em <b>${ehU ? 'Unidade-mãe' : 'Localidade-mãe / Unidade'}</b>, deixe em branco para usar o padrão (pelo código${ehU ? '' : ' e pelo relatório de Localidades'}) ou escolha onde ${ehU ? 'ela' : 'ela'} deve ficar.</div>
+    <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px">
+      <input class="entrada" id="cfg-busca" placeholder="Buscar…" style="max-width:300px">
+      <button class="btn claro" id="cfg-desativar">Desmarcar "Exibir" das marcadas DESATIVAR sem bens</button>
+      <span class="espaco"></span><button class="btn amarelo" id="cfg-salvar">Salvar configurações</button></div>
+    <div class="tabela-rol" style="max-height:65vh"><table class="tabela" id="cfg-tabela"><thead><tr><th>Código</th><th>Nome</th><th>${ehU ? 'Chefe' : 'Responsável'}</th><th>Bens</th><th>Exibir</th>
+      <th>${ehU ? 'Unidade-mãe' : 'Localidade-mãe'}</th>${ehU ? '' : '<th>Unidade</th>'}<th>Observação</th></tr></thead><tbody>${linhas}</tbody></table></div>${dlU}${dlL}</div>`);
+  ouvir('cfg-busca', 'input', () => { const q = normTx(val('cfg-busca')); document.querySelectorAll('#cfg-tabela tbody tr').forEach(tr => tr.classList.toggle('oculto', q && tr.dataset.busca.indexOf(q) < 0)); });
+  ouvir('cfg-desativar', 'click', () => {
+    let n = 0;
+    document.querySelectorAll('#cfg-tabela tbody tr').forEach(tr => {
+      const k = tr.dataset.k, x = ehU ? ESTADO.U.get(k) : ESTADO.L.get(k);
+      if (x && ehDesativar(ehU ? x.nome : x.nome) && !(ehU ? T.u.get(k) : T.l.get(k))) { tr.querySelector('.cfg-exibir').checked = false; n++; }
+    });
+    toast(n + ' marcada(s). Clique em Salvar para gravar.');
+  });
+  ouvir('cfg-salvar', 'click', () => salvarConfiguracao(ehU));
+}
+
+async function salvarConfiguracao(ehU) {
+  const linhas = [], erros = [];
+  document.querySelectorAll('#cfg-tabela tbody tr').forEach(tr => {
+    const k = tr.dataset.k, exibir = tr.querySelector('.cfg-exibir').checked ? 'SIM' : 'NÃO';
+    const mae = (tr.querySelector('.cfg-mae') ? tr.querySelector('.cfg-mae').value : '').trim(), obs = tr.querySelector('.cfg-obs').value.trim();
+    if (ehU) {
+      if (mae && !ESTADO.U.has(mae)) erros.push(k + ': unidade-mãe "' + mae + '" não existe');
+      if (exibir === 'NÃO' || mae || obs) linhas.push([k, (ESTADO.U.get(k) || {}).cod || '', exibir, mae, obs]);
+    } else {
+      const un = tr.querySelector('.cfg-unid').value.trim();
+      if (mae && !ESTADO.L.has(mae)) erros.push(k + ': localidade-mãe "' + mae + '" não existe');
+      if (un && !ESTADO.U.has(un)) erros.push(k + ': unidade "' + un + '" não existe');
+      if (exibir === 'NÃO' || mae || un || obs) linhas.push([k, tr.dataset.nome || '', exibir, mae, un, obs]);
+    }
+  });
+  if (erros.length) { toast('Corrija antes de salvar: ' + erros.slice(0, 3).join('; '), true); return; }
+  const b = el('cfg-salvar'); if (b) { b.disabled = true; b.textContent = 'Salvando…'; }
+  try {
+    await chamar('salvarConfig', ehU ? 'unidades' : 'localidades', linhas);
+    toast('Configurações salvas (' + linhas.length + ' ajuste(s)).');
+    carregar(true);
+  } catch (e) { toast('Erro ao salvar: ' + e.message, true); if (b) { b.disabled = false; b.textContent = 'Salvar configurações'; } }
+}
+
+/* ============================================================
+   REGISTRO DE AÇÕES (padrão)
+   ============================================================ */
 function renderLog() {
   htm('log-conteudo', '<div class="cartao largo"><div class="vazio">Lendo o registro de ações…</div></div>');
   const run = servidor('obterLogAcoes', r => {
@@ -382,21 +1244,42 @@ function renderLog() {
 }
 
 /* ============================================================
-   INICIALIZAÇÃO (padrão)
+   INICIALIZAÇÃO
    ============================================================ */
 function iniciarApp() {
   acompanharAlturaTopo();
   document.querySelectorAll('#abas .topo-aba').forEach(b => b.addEventListener('click', () => mudarAba(b.dataset.aba)));
+  document.querySelectorAll('#sub-estrutura .subaba').forEach(b => b.addEventListener('click', () => { ESTADO.subEstrutura = b.dataset.sub; renderEstrutura(); }));
+  document.querySelectorAll('#sub-config .subaba').forEach(b => b.addEventListener('click', () => { ESTADO.subConfig = b.dataset.sub; renderConfig(); }));
   ouvir('btn-atualizar', 'click', () => carregar(true));
   ouvir('btn-sair', 'click', sair);
   ouvir('btn-entrar', 'click', entrar);
   ouvir('login-matricula', 'keydown', e => { if (e.key === 'Enter') entrar(); });
   ouvir('login-email', 'keydown', e => { if (e.key === 'Enter') { const m = el('login-matricula'); if (m) m.focus(); } });
   ouvir('btn-ver-matricula', 'click', () => { const m = el('login-matricula'), b = el('btn-ver-matricula'); if (!m) return; m.type = m.type === 'password' ? 'text' : 'password'; if (b) b.textContent = m.type === 'password' ? 'ver' : 'ocultar'; });
-  ouvir('busca', 'input', debounce(() => { ESTADO.busca = val('busca'); renderRegistros(); }, 200));
-  ouvir('btn-csv', 'click', () => {
-    const cols = ESTADO.dados.colunas || [];
-    baixarCsv('registros.csv', cols, registrosFiltrados().map(r => cols.map(c => r[c])));
+  ouvir('busca', 'input', debounce(() => { ESTADO.busca = val('busca').trim(); aplicar(); }, 250));
+  ouvir('btn-limpar', 'click', limparTudo);
+  ouvir('btn-csv', 'click', exportarCsv);
+  ouvir('btn-relatorio', 'click', abrirRelatorio);
+  ouvir('btn-colunas', 'click', e => { e.stopPropagation(); montarMenuColunas(); const m = el('menu-colunas'); if (m) m.classList.toggle('oculto'); });
+  document.addEventListener('click', e => { const m = el('menu-colunas'); if (m && !m.classList.contains('oculto') && !e.target.closest('.seletor-colunas')) m.classList.add('oculto'); });
+  document.querySelectorAll('#alt-ocultos button').forEach(b => b.addEventListener('click', () => {
+    document.querySelectorAll('#alt-ocultos button').forEach(x => x.classList.toggle('ativo', x === b));
+    ESTADO.mostrarOcultos = b.dataset.v === 'exibir'; aplicar();
+    if (ESTADO.aba === 'estrutura') renderEstrutura();
+  }));
+  ouvir('btn-filtros', 'click', () => {
+    const corpo = el('corpo'), painel = el('painel-filtros');
+    if (window.innerWidth <= 900) { painel.classList.toggle('aberta'); return; }
+    ESTADO.filtrosOcultos = !corpo.classList.contains('sem-filtros');
+    corpo.classList.toggle('sem-filtros', ESTADO.filtrosOcultos);
+    guardar(CHAVE_FILTROS_OCULTOS, ESTADO.filtrosOcultos ? '1' : '0');
+    requestAnimationFrame(() => { renderAba(); ajustarKpis(); });
+  });
+  document.addEventListener('click', e => {
+    if (window.innerWidth > 900) return;
+    const p = el('painel-filtros');
+    if (p && p.classList.contains('aberta') && !e.target.closest('#painel-filtros') && !e.target.closest('#btn-filtros')) p.classList.remove('aberta');
   });
   ouvir('gaveta-fundo', 'click', fecharFicha);
   document.addEventListener('keydown', e => { if (e.key === 'Escape') fecharFicha(); });
