@@ -19,7 +19,7 @@
  */
 
 /** Versão deste arquivo — o versionar.sh mantém igual à da interface. */
-const CODIGO_VERSAO = '1.2.0';
+const CODIGO_VERSAO = '1.2.1';
 
 const _PROPS_ = PropertiesService.getScriptProperties();
 

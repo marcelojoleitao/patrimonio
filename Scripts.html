@@ -44,7 +44,7 @@ window.addEventListener('error', function (ev) {
 
 
 /* ---------- Estado ---------- */
-const VERSAO_APP = '1.2.0';
+const VERSAO_APP = '1.2.1';
 const CHAVE_TOKEN = 'patrimonio_prf_token';
 const CHAVE_COLS = 'patrimonio_colunas';
 const CHAVE_FILTROS_OCULTOS = 'patrimonio_filtros_ocultos';
@@ -102,8 +102,8 @@ function barras(itens, fmt) {
   fmt = fmt || fmtInt;
   if (!itens.length) return '<div class="vazio">Sem dados</div>';
   const max = Math.max(1, ...itens.map(i => i.v));
-  return itens.map(i => `<div style="display:grid; grid-template-columns: minmax(90px, 38%) 1fr auto; gap:8px; align-items:center; margin:5px 0; font-size:13px">
-      <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap" title="${escAttr(i.r)}">${esc(i.r)}</span>
+  return itens.map(i => `<div style="display:grid; grid-template-columns: minmax(120px, 52%) 1fr auto; gap:10px; align-items:center; margin:5px 0; font-size:13px">
+      <span class="rot2" title="${escAttr(i.r)}">${esc(i.r)}</span>
       <span style="background:#EEF2FA; border-radius:4px; height:12px; overflow:hidden"><span style="display:block; height:100%; width:${(i.v / max * 100).toFixed(1)}%; background:var(--azul)"></span></span>
       <span style="font-family:var(--fonte-dados)">${fmt(i.v)}</span></div>`).join('');
 }
@@ -275,7 +275,30 @@ function fecharFicha() { cls('gaveta-fundo', 'aberta', false); cls('gaveta', 'ab
 /* ============================================================
    DADOS: decodificação, estrutura (unidades → localidades) e visibilidade
    ============================================================ */
+/** Ajustes de layout só do Patrimônio (nomes longos). Não altera o Estilos.html comum aos sistemas. */
+function estilosPatrimonio() {
+  if (document.getElementById('estilo-patrimonio')) return;
+  const st = document.createElement('style'); st.id = 'estilo-patrimonio';
+  st.textContent = `
+    .corpo { --largura-filtros: 330px; }
+    .opcao { align-items: flex-start; }
+    .opcao input { margin-top: 2px; flex: none; }
+    .opcao .rotulo { white-space: normal; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.25; font-size: 12.5px; word-break: break-word; }
+    .opcao .qtd { flex: none; padding-top: 1px; }
+    #graficos { grid-template-columns: minmax(0, 1fr); }
+    @media (min-width: 1100px) { #graficos { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (min-width: 1900px) { #graficos { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+    #graficos .cartao { min-width: 0; }
+    .rot2 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; line-height: 1.25; word-break: break-word; }
+    #tabela-corpo td { white-space: normal; vertical-align: top; font-size: 12.5px; line-height: 1.3; }
+    #tabela-cab th { white-space: nowrap; }
+    #tabela-corpo td .cel { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; }
+  `;
+  document.head.appendChild(st);
+}
+
 function iniciar(dados) {
+  estilosPatrimonio();
   ESTADO.dados = dados;
   ESTADO.usuario = dados.usuario || {}; ESTADO.admin = !!ESTADO.usuario.admin;
   decodificarBens(dados.bens);
@@ -568,8 +591,8 @@ function barrasClic(itens, dim, fmt) {
   fmt = fmt || fmtInt;
   if (!itens.length) return '<div class="vazio">Sem dados</div>';
   const max = Math.max(1, ...itens.map(i => i.v));
-  return itens.map(i => `<div class="barra-clic" data-dim="${dim}" data-v="${escAttr(i.r)}" title="Filtrar por ${escAttr(i.r)}" style="display:grid; grid-template-columns: minmax(110px, 42%) 1fr auto; gap:8px; align-items:center; margin:4px 0; font-size:12.5px; cursor:pointer">
-      <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap">${esc(i.r)}</span>
+  return itens.map(i => `<div class="barra-clic" data-dim="${dim}" data-v="${escAttr(i.r)}" title="Filtrar por ${escAttr(i.r)}" style="display:grid; grid-template-columns: minmax(140px, 56%) 1fr auto; gap:10px; align-items:center; margin:5px 0; font-size:12.5px; cursor:pointer">
+      <span class="rot2">${esc(i.r)}</span>
       <span style="background:#EEF2FA; border-radius:4px; height:12px; overflow:hidden"><span style="display:block; height:100%; width:${(i.v / max * 100).toFixed(1)}%; background:var(--azul)"></span></span>
       <span style="font-family:var(--fonte-dados)">${fmt(i.v)}</span></div>`).join('');
 }
@@ -597,10 +620,10 @@ function renderPainel() {
     cartao('Valor por tipo de material', barrasClic(topContagem(L, b => b.gNome, 10, b => b.v), 'grupo', fmtMoeda), 'valor contábil'),
     cartao('Por unidade', barrasClic(topContagem(L, b => b.unid, 14), 'unid'), 'maiores'),
     cartao('Por localidade', barrasClic(topContagem(L, b => b.locRot, 14), 'loc'), 'maiores'),
-    cartao('Ano de tombamento', '<div style="height:230px"><canvas id="g-ano"></canvas></div>', 'quantidade por ano'),
-    cartao('Estado e status', '<div style="height:230px"><canvas id="g-estado"></canvas></div>', 'conservação/uso'),
     cartao('Maiores detentores (acautelados)', barrasClic(topContagem(acaut, b => b.det, 10), 'det'), 'bens acautelados por pessoa'),
-    cartao('Responsáveis de localidade', barrasClic(topContagem(L.filter(b => b.resp), b => b.resp, 10), 'resp'), 'bens sob a carga')
+    cartao('Responsáveis de localidade', barrasClic(topContagem(L.filter(b => b.resp), b => b.resp, 10), 'resp'), 'bens sob a carga'),
+    cartao('Ano de tombamento', '<div style="height:260px"><canvas id="g-ano"></canvas></div>', 'quantidade por ano'),
+    cartao('Estado e status', '<div style="height:260px"><canvas id="g-estado"></canvas></div>', 'conservação/uso')
   ].join(''));
   document.querySelectorAll('#graficos .barra-clic').forEach(x => x.addEventListener('click', () => alternarFiltro(x.dataset.dim, x.dataset.v)));
   carregarLib('chartjs', 'Chart').then(Chart => {
@@ -621,26 +644,26 @@ function renderPainel() {
    BENS: tabela, colunas, CSV, relatório para impressão
    ============================================================ */
 const COLUNAS = [
-  { k: 'tomb', rot: 'Tombamento', v: b => b.t, padrao: true },
-  { k: 'den', rot: 'Denominação', v: b => b.den, padrao: true },
-  { k: 'grupo', rot: 'Tipo de material', v: b => b.gNome, padrao: true },
-  { k: 'marca', rot: 'Marca', v: b => b.marca, padrao: true },
-  { k: 'modelo', rot: 'Modelo', v: b => b.modelo },
-  { k: 'serie', rot: 'Nº de série', v: b => b.serie },
-  { k: 'unid', rot: 'Unidade', v: b => b.unid, padrao: true },
-  { k: 'loc', rot: 'Localidade', v: b => b.locCod ? (b.locNome || b.locCod) : '', padrao: true },
-  { k: 'locCod', rot: 'Cód. localidade', v: b => b.locCod },
-  { k: 'resp', rot: 'Responsável', v: b => b.resp, padrao: true },
-  { k: 'det', rot: 'Detentor', v: b => b.det, padrao: true },
-  { k: 'lot', rot: 'Lotação do detentor', v: b => b.lot },
-  { k: 'status', rot: 'Status', v: b => b.status, padrao: true },
-  { k: 'estado', rot: 'Estado', v: b => b.estado, padrao: true },
-  { k: 'terc', rot: 'Terceiro', v: b => b.terc ? 'Sim' : '' },
-  { k: 'dt', rot: 'Tombado em', v: b => b.dt, data: true },
-  { k: 'ug', rot: 'UG tombamento', v: b => b.ug },
-  { k: 'termo', rot: 'Termo', v: b => b.termo },
-  { k: 've', rot: 'Valor entrada', v: b => b.ve, num: true },
-  { k: 'v', rot: 'Valor contábil', v: b => b.v, num: true, padrao: true }
+  { min: 92, max: 92,  k: 'tomb', rot: 'Tombamento', v: b => b.t, padrao: true },
+  { min: 200, max: 300,  k: 'den', rot: 'Denominação', v: b => b.den, padrao: true },
+  { min: 150, max: 210,  k: 'grupo', rot: 'Tipo de material', v: b => b.gNome, padrao: true },
+  { min: 80, max: 130,  k: 'marca', rot: 'Marca', v: b => b.marca, padrao: true },
+  { min: 90, max: 150,  k: 'modelo', rot: 'Modelo', v: b => b.modelo },
+  { min: 90, max: 140,  k: 'serie', rot: 'Nº de série', v: b => b.serie },
+  { min: 150, max: 220,  k: 'unid', rot: 'Unidade', v: b => b.unid, padrao: true },
+  { min: 140, max: 220,  k: 'loc', rot: 'Localidade', v: b => b.locCod ? (b.locNome || b.locCod) : '', padrao: true },
+  { min: 80, max: 120,  k: 'locCod', rot: 'Cód. localidade', v: b => b.locCod },
+  { min: 120, max: 170,  k: 'resp', rot: 'Responsável', v: b => b.resp, padrao: true },
+  { min: 120, max: 170,  k: 'det', rot: 'Detentor', v: b => b.det, padrao: true },
+  { min: 120, max: 190,  k: 'lot', rot: 'Lotação do detentor', v: b => b.lot },
+  { min: 80, max: 120,  k: 'status', rot: 'Status', v: b => b.status, padrao: true },
+  { min: 70, max: 110,  k: 'estado', rot: 'Estado', v: b => b.estado, padrao: true },
+  { min: 50, max: 70,  k: 'terc', rot: 'Terceiro', v: b => b.terc ? 'Sim' : '' },
+  { min: 80, max: 90,  k: 'dt', rot: 'Tombado em', v: b => b.dt, data: true },
+  { min: 90, max: 150,  k: 'ug', rot: 'UG tombamento', v: b => b.ug },
+  { min: 70, max: 100,  k: 'termo', rot: 'Termo', v: b => b.termo },
+  { min: 90, max: 120,  k: 've', rot: 'Valor entrada', v: b => b.ve, num: true },
+  { min: 90, max: 120,  k: 'v', rot: 'Valor contábil', v: b => b.v, num: true, padrao: true }
 ];
 function colunasVisiveis() {
   const g = lerGuardado(CHAVE_COLS);
@@ -666,7 +689,8 @@ function renderBens() {
   const seta = c => ESTADO.ordem.col === c.k ? `<span class="ord">${ESTADO.ordem.dir > 0 ? '▲' : '▼'}</span>` : '';
   htm('tabela-cab', '<tr>' + cols.map(c => `<th data-c="${c.k}" class="${ESTADO.ordem.col === c.k ? 'ordenada' : ''}">${esc(c.rot)}${seta(c)}</th>`).join('') + '</tr>');
   htm('tabela-corpo', lista.slice(0, MAX).map(b => `<tr class="linha" data-k="${b.t}"${b.vis ? '' : ' style="opacity:.55" title="Em unidade/localidade não exibida"'}>` +
-    cols.map(c => { const v = c.v(b); return `<td${c.num ? ' style="text-align:right; font-family:var(--fonte-dados)"' : ''}>${c.num ? (v === null || v === undefined || v === '' ? '' : fmtMoeda(v)) : esc(v)}</td>`; }).join('') + '</tr>').join('')
+    cols.map(c => { const v = c.v(b); return c.num ? `<td style="text-align:right; font-family:var(--fonte-dados); white-space:nowrap">${v === null || v === undefined || v === '' ? '' : fmtMoeda(v)}</td>`
+      : `<td><div class="cel" style="min-width:${c.min || 80}px; max-width:${c.max || 200}px"${v && String(v).length > 30 ? ` title="${escAttr(v)}"` : ''}>${esc(v)}</div></td>`; }).join('') + '</tr>').join('')
     || `<tr><td colspan="${cols.length}"><div class="vazio">Nenhum bem com esses filtros.</div></td></tr>`);
   txt('tabela-resumo', fmtInt(lista.length) + ' bem(ns) • ' + fmtMoeda(soma(lista, b => b.v)) + (lista.length > MAX ? ' — mostrando os ' + fmtInt(MAX) + ' primeiros (use filtros ou exporte)' : ''));
   document.querySelectorAll('#tabela-cab th').forEach(th => th.onclick = () => {
@@ -804,6 +828,31 @@ function totaisArvore() {
   return { tU: tU, tL: tL, vU: vU };
 }
 
+const ETQ_DESATIVAR = '<span class="badge atualizar" title="O nome no SIPAC está marcado DESATIVAR/INATIVO. A exclusão é com o Patrimônio no SIPAC; aqui dá para ocultar do painel.">SIPAC: desativar</span>';
+
+/** Botão de ocultar/reexibir na árvore (só admin): aparece nas marcadas DESATIVAR e nas já ocultas. */
+function botaoOcultar(t, k, x) {
+  if (!ESTADO.admin) return '';
+  if (x.exibir === false) return ` <a href="#" class="arv-ocultar link-btn" data-t="${t}" data-k="${escAttr(k)}" data-exibir="1" title="Voltar a exibir no painel">reexibir</a>`;
+  if (!ehDesativar(x.nome)) return '';
+  return ` <a href="#" class="arv-ocultar link-btn" data-t="${t}" data-k="${escAttr(k)}" data-exibir="0" title="Ocultar do painel (grava em Configurações)" style="color:var(--vermelho)">ocultar</a>`;
+}
+
+/** Grava Exibir SIM/NÃO de uma unidade ou localidade, mantendo os demais ajustes já salvos. */
+async function alternarExibicao(t, k, exibir) {
+  const ehU = t === 'u', tipo = ehU ? 'unidades' : 'localidades', n = ehU ? 5 : 6;
+  const atuais = ((ehU ? ESTADO.dados.cfgUnid : ESTADO.dados.cfgLoc) || []).map(r => r.slice(0, n).map(v => String(v || '')));
+  let linha = atuais.find(r => r[0] === k);
+  if (!linha) { const x = ehU ? ESTADO.U.get(k) : ESTADO.L.get(k); linha = ehU ? [k, (x && x.cod) || '', 'SIM', '', ''] : [k, (x && x.nome) || '', 'SIM', '', '', '']; atuais.push(linha); }
+  linha[2] = exibir ? 'SIM' : 'NÃO';
+  const linhas = atuais.filter(r => r[2] === 'NÃO' || r.slice(3).some(Boolean));
+  try {
+    await chamar('salvarConfig', tipo, linhas);
+    toast((exibir ? 'Voltou a ser exibida: ' : 'Ocultada: ') + ((ehU ? k : ((ESTADO.L.get(k) || {}).nome || k))));
+    carregar(true);
+  } catch (e) { toast('Erro ao salvar: ' + e.message, true); }
+}
+
 function renderEstrutura() {
   document.querySelectorAll('#sub-estrutura .subaba').forEach(b => b.classList.toggle('ativa', b.dataset.sub === ESTADO.subEstrutura));
   if (ESTADO.subEstrutura === 'pessoas') return renderPessoas();
@@ -817,7 +866,8 @@ function renderEstrutura() {
     return `<div class="arv-loc" style="margin-left:${nivel * 16}px">
       <span class="arv-ico">${filhos ? '▸' : '•'}</span> <a href="#" class="arv-link" data-t="l" data-k="${escAttr(cod)}">${esc(l.nome || cod)}</a>
       <code>${esc(cod)}</code> <span class="arv-n">${fmtInt(n)}</span>
-      <span class="arv-resp">${esc(l.resp || '')}</span>${l.visivel ? '' : ' <span class="badge alienado">não exibida</span>'}${ehDesativar(l.nome) ? ' <span class="badge atualizar">desativar</span>' : ''}</div>${filhos}`;
+      <span class="arv-resp">${esc(l.resp || '')}</span>${l.visivel ? '' : ' <span class="badge alienado" title="Oculta no painel (Configurações › Exibir = NÃO)">não exibida</span>'}${ehDesativar(l.nome) ? ' ' + ETQ_DESATIVAR : ''}
+      ${n ? `<a href="#" class="arv-link link-btn" data-t="l" data-k="${escAttr(cod)}">ver bens</a>` : ''}${botaoOcultar('l', cod, l)}</div>${filhos}`;
   };
   const htmlUnid = (nome, nivel) => {
     const u = ESTADO.U.get(nome); if (!u || !mostra(u)) return '';
@@ -826,10 +876,10 @@ function renderEstrutura() {
     const locs = u.locs.slice().sort((a, b) => (ESTADO.L.get(a).nome || a).localeCompare(ESTADO.L.get(b).nome || b, 'pt-BR')).map(c => htmlLoc(c, 1)).join('');
     const filhos = u.filhos.slice().sort((a, b) => (ESTADO.U.get(a).cod || 'zz' + a).localeCompare(ESTADO.U.get(b).cod || 'zz' + b)).map(f => htmlUnid(f, nivel + 1)).join('');
     return `<details class="arv-unid" ${nivel < 2 ? 'open' : ''} style="margin-left:${nivel ? 14 : 0}px">
-      <summary><b>${esc(nome)}</b> ${u.cod ? `<code>${esc(u.cod)}</code>` : '<span class="badge atualizar">sem código</span>'}
+      <summary><b>${esc(nome)}</b> ${u.cod ? `<code>${esc(u.cod)}</code>` : '<span class="badge atualizar" title="Unidade que aparece nos bens mas não está no relatório de hierarquia do SIPAC. Fica sob a Superintendência; em Configurações dá para escolher outra unidade-mãe ou ocultar.">sem código na hierarquia</span>'}
         <span class="arv-n">${fmtInt(n)} bens • ${fmtMoeda(T.vU.get(nome) || 0)}</span> ${u.resp ? `<span class="arv-resp">chefe: ${esc(u.resp)}</span>` : ''}
-        ${u.visivel ? '' : '<span class="badge alienado">não exibida</span>'}${ehDesativar(nome) ? ' <span class="badge atualizar">desativar</span>' : ''}
-        <a href="#" class="arv-link link-btn" data-t="u" data-k="${escAttr(nome)}">ver bens</a></summary>
+        ${u.visivel ? '' : '<span class="badge alienado" title="Oculta no painel (Configurações › Exibir = NÃO)">não exibida</span>'}${ehDesativar(nome) ? ' ' + ETQ_DESATIVAR : ''}
+        ${n ? `<a href="#" class="arv-link link-btn" data-t="u" data-k="${escAttr(nome)}">ver bens</a>` : ''}${botaoOcultar('u', nome, u)}</summary>
       <div class="arv-corpo">${locs}${semLoc ? `<div class="arv-loc" style="margin-left:16px; color:var(--tinta-suave)">• (sem localidade cadastrada) <span class="arv-n">${fmtInt(semLoc)}</span></div>` : ''}${filhos}</div></details>`;
   };
   const soltas = Array.from(ESTADO.U.values()).filter(u => u.nome !== ESTADO.raiz && (!u.pai || !ESTADO.U.has(u.pai)));
@@ -843,6 +893,7 @@ function renderEstrutura() {
       .arv-loc{font-size:12.5px;padding:3px 0;border-bottom:1px dashed #EEF1F6}.arv-ico{color:var(--tinta-suave)}.arv-unid{border-left:2px solid #E1E6EF;padding-left:6px;margin:2px 0}
       .arv-link{color:var(--azul);text-decoration:none}.arv-link:hover{text-decoration:underline}</style>`);
   document.querySelectorAll('.arv-link').forEach(a => a.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); filtrarRamo(a.dataset.t, a.dataset.k); }));
+  document.querySelectorAll('.arv-ocultar').forEach(a => a.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); alternarExibicao(a.dataset.t, a.dataset.k, a.dataset.exibir === '1'); }));
   ouvir('arv-abrir', 'click', () => document.querySelectorAll('.arvore details').forEach(d => d.open = true));
   ouvir('arv-fechar', 'click', () => document.querySelectorAll('.arvore details').forEach(d => d.open = false));
 }
@@ -1200,7 +1251,7 @@ function renderConfig() {
     linhas = Array.from(ESTADO.U.values()).sort((a, b) => (a.cod || 'zz' + a.nome).localeCompare(b.cod || 'zz' + b.nome)).map(u => {
       const pad = u.paiPadrao || '', atual = u.pai !== u.paiPadrao ? u.pai : '';
       return `<tr data-k="${escAttr(u.nome)}" data-busca="${escAttr(normTx(u.nome + ' ' + u.cod))}">
-        <td><code>${esc(u.cod || '—')}</code></td><td>${esc(u.nome)} ${ehDesativar(u.nome) ? '<span class="badge atualizar">desativar</span>' : ''}${u.semCodigo ? ' <span class="badge atualizar">fora da hierarquia</span>' : ''}</td>
+        <td><code>${esc(u.cod || '—')}</code></td><td>${esc(u.nome)} ${ehDesativar(u.nome) ? ETQ_DESATIVAR : ''}${u.semCodigo ? ' <span class="badge atualizar" title="Aparece nos bens mas não está no relatório de hierarquia do SIPAC">sem código na hierarquia</span>' : ''}</td>
         <td>${esc(u.resp)}</td><td style="text-align:right">${fmtInt(u.diretos)} / ${fmtInt(T.u.get(u.nome) || 0)}</td>
         <td style="text-align:center"><input type="checkbox" class="cfg-exibir" ${u.exibir ? 'checked' : ''}></td>
         <td>${u.nome === ESTADO.raiz ? '<span class="cartao-dica">raiz</span>' : `<input class="entrada cfg-mae" list="dl-unid" value="${escAttr(atual)}" placeholder="${escAttr(pad ? 'padrão: ' + pad : '')}" style="width:100%; min-width:300px; padding:5px 8px; font-size:12px">`}</td>
@@ -1210,7 +1261,7 @@ function renderConfig() {
     linhas = Array.from(ESTADO.L.values()).sort((a, b) => (a.unid + a.cod).localeCompare(b.unid + b.cod)).map(l => {
       const c = (ESTADO.dados.cfgLoc || []).find(r => r[0] === l.cod);
       return `<tr data-k="${escAttr(l.cod)}" data-nome="${escAttr(l.nome)}" data-busca="${escAttr(normTx(l.cod + ' ' + l.nome + ' ' + l.unid + ' ' + l.resp))}">
-        <td><code>${esc(l.cod)}</code></td><td>${esc(l.nome)} ${ehDesativar(l.nome) ? '<span class="badge atualizar">desativar</span>' : ''}${l.foraDoRelatorio ? ' <span class="badge atualizar">fora do relatório</span>' : ''}</td>
+        <td><code>${esc(l.cod)}</code></td><td>${esc(l.nome)} ${ehDesativar(l.nome) ? ETQ_DESATIVAR : ''}${l.foraDoRelatorio ? ' <span class="badge atualizar">fora do relatório</span>' : ''}</td>
         <td>${esc(l.resp)}</td><td style="text-align:right">${fmtInt(l.diretos)} / ${fmtInt(T.l.get(l.cod) || 0)}</td>
         <td style="text-align:center"><input type="checkbox" class="cfg-exibir" ${l.exibir ? 'checked' : ''}></td>
         <td><input class="entrada cfg-mae" list="dl-loc" value="${escAttr(c && c[3] ? c[3] : '')}" placeholder="${escAttr(l.maePadrao ? 'padrão: ' + l.maePadrao : '(1º nível)')}" style="width:100%; min-width:170px; padding:5px 8px; font-size:12px"></td>
