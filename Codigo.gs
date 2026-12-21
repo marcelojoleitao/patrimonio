@@ -19,7 +19,7 @@
  */
 
 /** Versão deste arquivo — o versionar.sh mantém igual à da interface. */
-const CODIGO_VERSAO = '1.4.3';
+const CODIGO_VERSAO = '1.5.0';
 
 const _PROPS_ = PropertiesService.getScriptProperties();
 
@@ -45,6 +45,9 @@ const CONFIG = {
   ABA_IMP: 'Importacoes',
   ABA_HIST: 'Historico',
   ABA_LOG: 'LogAcoes',
+  ABA_INV: 'Inventario',
+  ABA_INV_LOC: 'InventarioLocais',
+  NOME_PASTA_FOTOS: 'Fotos do inventário',
 
   LOTE_MAX: 2500,          // linhas por chamada na importação (cada chamada fica em poucos segundos)
 
@@ -93,6 +96,12 @@ const COLS_USU = ['E-mail', 'Nome', 'Lotação', 'Perfil', 'Situação', 'Senha'
   'Autenticador', 'Autenticador Ativo', 'Autenticador Último Passo'];   // colunas novas só no fim
 const PERFIS = ['Operador', 'Administrador'];
 const COLS_LOG = ['Data/Hora', 'Usuário', 'Ação', 'Chave', 'Resultado', 'Detalhe', 'Conta Google'];
+/** Inventário: uma linha por coleta (constatação). A ordem é a mesma que o navegador envia. Colunas novas só no fim. */
+const COLS_INV = ['Inventário', 'Campanha', 'Missão ID', 'Constatação ID', 'Tombamento', 'Denominação (coleta)', 'Especial',
+  'Localidade SIPAC (coleta)', 'Localidade esperada', 'Localidade encontrada', 'Estado observado', 'Observação', 'Precisa etiqueta',
+  'Autor', 'Data', 'Qtd fotos', 'Foto ID', 'Patrimônio antigo', 'Importado em', 'Importado por'];
+/** Correspondência entre o nome do local no aplicativo do inventário e a(s) localidade(s) do SIPAC (códigos separados por ;). */
+const COLS_INV_LOC = ['Local no inventário', 'Localidade SIPAC', 'Origem', 'Confiança', 'Observação', 'Alterado em', 'Alterado por'];
 
 /** Grupos de material (4 primeiros dígitos do Código Material) — tirados do Inventário do SIPAC. */
 const GRUPOS_PADRAO = [
@@ -922,6 +931,7 @@ function carregarDados(token, forcar) {
       grupos: leiaLinhas(CONFIG.ABA_GRUPOS, COLS_GRUPOS),
       cfgUnid: leiaLinhas(CONFIG.ABA_CFG_UNID, COLS_CFG_UNID),
       cfgLoc: leiaLinhas(CONFIG.ABA_CFG_LOC, COLS_CFG_LOC),
+      invLocais: leiaLinhas(CONFIG.ABA_INV_LOC, COLS_INV_LOC),
       ultimaImportacao: ultima,
       importacoes: sessao.admin ? imps.slice(-30).reverse() : [],
       usuario: { email: sessao.email, nome: sessao.nome, lotacao: sessao.lotacao, admin: sessao.admin }
@@ -966,7 +976,8 @@ function _montarCompacto_(ss) {
       }));
     });
   }
-  return { gerado: Utilities.formatDate(new Date(), CONFIG.FUSO, 'dd/MM/yyyy HH:mm'), campos: CAMPOS_COMPACTOS.map(c => c[0]), tipos: CAMPOS_COMPACTOS.map(c => c[1]), dic: dic, linhas: linhas };
+  let inv = null; try { inv = _inventarioCompacto_(ss); } catch (e) { Logger.log('Inventário fora da carga: ' + e); }
+  return { gerado: Utilities.formatDate(new Date(), CONFIG.FUSO, 'dd/MM/yyyy HH:mm'), campos: CAMPOS_COMPACTOS.map(c => c[0]), tipos: CAMPOS_COMPACTOS.map(c => c[1]), dic: dic, linhas: linhas, inv: inv };
 }
 
 function _arquivoCache_(criar) {
@@ -1018,6 +1029,193 @@ function fichaBem(token, tombamento) {
     _logAcao_(ss, sessao.email, 'Abriu ficha', tombamento, 'OK', (bem['Denominação'] || '') + (bem['Grupo'] ? ' • ' + bem['Grupo'] : ''));
     return { ok: true, bem: bem, historico: hist.reverse() };
   } catch (e) { return { ok: false, erro: String(e.message || e) }; }
+}
+
+/* ------------------------------------------------------------ */
+/*  INVENTÁRIO (coletas do aplicativo de inventário)              */
+/*  iniciar → lotes de linhas → concluir (troca as linhas daquele */
+/*  inventário, preservando as fotos já gravadas) → lotes de fotos */
+/* ------------------------------------------------------------ */
+
+function _inventarioCompacto_(ss) {
+  const aba = ss.getSheetByName(CONFIG.ABA_INV);
+  if (!aba || aba.getLastRow() < 2) return null;
+  const v = aba.getRange(2, 1, aba.getLastRow() - 1, COLS_INV.length).getValues();
+  const usar = [0, 1, 4, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 7];   // colunas que vão para o navegador (IDs longos ficam só na planilha)
+  const dicCols = { 0: 1, 1: 1, 6: 1, 7: 1, 8: 1, 9: 1, 10: 1, 12: 1, 13: 1 };
+  const dic = {}, mapa = {};
+  usar.forEach(c => { if (dicCols[c]) { dic[c] = []; mapa[c] = {}; } });
+  const linhas = [];
+  v.forEach(l => {
+    if (!String(l[4] || '').trim()) return;
+    linhas.push(usar.map(c => {
+      let t = c === 14 ? (l[c] instanceof Date ? Utilities.formatDate(l[c], CONFIG.FUSO, "yyyy-MM-dd'T'HH:mm") : _txt_(l[c])) : _txt_(l[c]);
+      if (dicCols[c]) { let k = mapa[c][t]; if (k === undefined) { k = dic[c].length; dic[c].push(t); mapa[c][t] = k; } return k; }
+      return t;
+    }));
+  });
+  return { campos: usar.map(c => COLS_INV[c]), dic: usar.map(c => dicCols[c] ? dic[c] : null), linhas: linhas };
+}
+
+function _pastaFotos_(criar) {
+  const id = _PROPS_.getProperty('ID_PASTA_FOTOS');
+  if (id) { try { const f = DriveApp.getFolderById(id); if (!f.isTrashed()) return f; } catch (e) {} }
+  if (!criar) return null;
+  if (!CONFIG.ID_PASTA) throw new Error('Pasta do sistema (ID_PASTA) não configurada.');
+  const f = DriveApp.getFolderById(CONFIG.ID_PASTA).createFolder(CONFIG.NOME_PASTA_FOTOS);
+  _PROPS_.setProperty('ID_PASTA_FOTOS', f.getId());
+  return f;
+}
+
+function iniciarImportacaoInventario(token, inventario, arquivo, total) {
+  const p = _prepararAcao_(token); if (p.erroPadrao) return p.erroPadrao;
+  let lock;
+  try {
+    inventario = String(inventario || '').trim().substring(0, 80);
+    if (!inventario) return { ok: false, erro: 'Informe o nome do inventário.' };
+    lock = _travar_();
+    p.ss.getSheets().forEach(a => { if (/^Inventario_novo_/.test(a.getName())) { try { p.ss.deleteSheet(a); } catch (e) {} } });
+    const nome = 'Inventario_novo_' + Date.now();
+    const aba = p.ss.insertSheet(nome);
+    aba.getRange(1, 1, 1, COLS_INV.length).setValues([COLS_INV]);
+    _logAcao_(p.ss, p.sessao.email, 'Importar inventário (início)', inventario, 'OK', (arquivo || '') + ' • ' + total + ' coletas');
+    return { ok: true, nomeAba: nome };
+  } catch (e) { return { ok: false, erro: String(e.message || e) }; }
+  finally { if (lock) lock.releaseLock(); }
+}
+
+function enviarLoteInventario(token, nomeAba, linhas) {
+  const p = _prepararAcao_(token); if (p.erroPadrao) return p.erroPadrao;
+  try {
+    if (!/^Inventario_novo_\d+$/.test(String(nomeAba))) return { ok: false, erro: 'Aba temporária inválida.' };
+    const aba = p.ss.getSheetByName(nomeAba); if (!aba) return { ok: false, erro: 'Aba temporária sumiu. Comece de novo.' };
+    if (!Array.isArray(linhas) || !linhas.length) return { ok: true, linhas: 0 };
+    const n = COLS_INV.length - 3;   // sem Foto ID, Importado em, Importado por (o servidor preenche)
+    if (linhas.some(l => !Array.isArray(l) || l.length !== n)) return { ok: false, erro: 'Lote fora do formato esperado.' };
+    const quando = _agoraTxt_();
+    const dados = linhas.map(l => { const x = l.map(v => String(v === null || v === undefined ? '' : v).substring(0, 2000)); return x.slice(0, 16).concat(['', x[16], quando, p.sessao.email]); });
+    aba.getRange(aba.getLastRow() + 1, 1, dados.length, COLS_INV.length).setNumberFormat('@').setValues(dados);
+    return { ok: true, linhas: dados.length };
+  } catch (e) { return { ok: false, erro: String(e.message || e) }; }
+}
+
+/** Troca as linhas do inventário informado pelas da aba temporária. Fotos já gravadas (mesma constatação) são mantidas. */
+function concluirImportacaoInventario(token, nomeAba, inventario, resumo) {
+  const p = _prepararAcao_(token); if (p.erroPadrao) return p.erroPadrao;
+  let lock;
+  try {
+    if (!/^Inventario_novo_\d+$/.test(String(nomeAba))) return { ok: false, erro: 'Aba temporária inválida.' };
+    lock = _travar_();
+    const tmp = p.ss.getSheetByName(nomeAba); if (!tmp) return { ok: false, erro: 'Aba temporária sumiu.' };
+    const novas = tmp.getLastRow() > 1 ? tmp.getRange(2, 1, tmp.getLastRow() - 1, COLS_INV.length).getValues().map(l => l.map(_txt_)) : [];
+    if (resumo && resumo.total && Number(resumo.total) !== novas.length) return { ok: false, erro: 'Chegaram ' + novas.length + ' de ' + resumo.total + ' coletas. Nada foi trocado; importe de novo.' };
+    const aba = _garantirAba_(p.ss, CONFIG.ABA_INV, COLS_INV);
+    const atuais = aba.getLastRow() > 1 ? aba.getRange(2, 1, aba.getLastRow() - 1, COLS_INV.length).getValues().map(l => l.map(_txt_)) : [];
+    const fotoAntiga = {};
+    atuais.forEach(l => { if (l[0] === inventario && l[3] && l[16]) fotoAntiga[l[3]] = l[16]; });
+    novas.forEach(l => { if (!l[16] && fotoAntiga[l[3]]) l[16] = fotoAntiga[l[3]]; });
+    const final = atuais.filter(l => l[0] !== inventario).concat(novas);
+    if (aba.getLastRow() > 1) aba.getRange(2, 1, aba.getLastRow() - 1, aba.getLastColumn()).clearContent();
+    if (final.length) aba.getRange(2, 1, final.length, COLS_INV.length).setNumberFormat('@').setValues(final);
+    p.ss.deleteSheet(tmp);
+    const comFoto = {}; novas.forEach(l => { if (l[16]) comFoto[l[3]] = 1; });
+    _registrarImportacao_(p.ss, p.sessao.email, 'Inventário', (resumo && resumo.arquivo) || inventario, novas.length, 0, 0, 0, 'OK',
+      inventario + ' • ' + ((resumo && resumo.naBase) || 0) + ' na base • ' + ((resumo && resumo.foraDaBase) || 0) + ' fora da base • ' + ((resumo && resumo.divergentes) || 0) + ' em outro local');
+    _gravarCache_(p.ss);
+    return { ok: true, linhas: novas.length, comFoto: Object.keys(comFoto) };
+  } catch (e) { return { ok: false, erro: String(e.message || e) }; }
+  finally { if (lock) lock.releaseLock(); }
+}
+
+/** Grava um lote de fotos (base64 JPEG/PNG) na pasta do Drive e anota o ID na coleta. fotos = [{cid, tomb, n, b64, tipo}] */
+function enviarFotosInventario(token, inventario, fotos) {
+  const p = _prepararAcao_(token); if (p.erroPadrao) return p.erroPadrao;
+  let lock;
+  try {
+    if (!Array.isArray(fotos) || !fotos.length) return { ok: true, gravadas: 0 };
+    if (fotos.length > 120) return { ok: false, erro: 'Lote grande demais.' };
+    const pastaRaiz = _pastaFotos_(true);
+    const nomeSub = String(inventario || 'Inventário').replace(/[\\\/:*?"<>|]/g, '-').substring(0, 80);
+    const it = pastaRaiz.getFoldersByName(nomeSub);
+    const pasta = it.hasNext() ? it.next() : pastaRaiz.createFolder(nomeSub);
+    const ids = {}, jaTem = {};
+    const abaI = p.ss.getSheetByName(CONFIG.ABA_INV);
+    if (abaI && abaI.getLastRow() > 1) abaI.getRange(2, 1, abaI.getLastRow() - 1, 17).getValues()
+      .forEach(l => { if (String(l[0]) === String(inventario) && String(l[16] || '').trim()) jaTem[String(l[3])] = 1; });
+    let puladas = 0;
+    fotos.forEach(f => {
+      const cid = String(f.cid || '').replace(/[^\w-]/g, ''), tomb = String(f.tomb || '').replace(/\D/g, '');
+      if (!cid || !f.b64) return;
+      if (jaTem[cid]) { puladas++; return; }   // repetição do mesmo lote: não duplica
+      const bytes = Utilities.base64Decode(String(f.b64));
+      if (bytes.length > 3 * 1024 * 1024) return;
+      const ehPng = bytes[0] === -119 && bytes[1] === 80;
+      const ehJpg = bytes[0] === -1 && bytes[1] === -40;
+      if (!ehPng && !ehJpg) return;
+      const nome = tomb + '_' + cid.substring(0, 8) + '_' + (Number(f.n) || 1) + (ehPng ? '.png' : '.jpg');
+      const arq = pasta.createFile(Utilities.newBlob(bytes, ehPng ? 'image/png' : 'image/jpeg', nome));
+      ids[cid] = (ids[cid] ? ids[cid] + ';' : '') + arq.getId();
+    });
+    lock = _travar_();
+    const aba = p.ss.getSheetByName(CONFIG.ABA_INV);
+    let gravadas = 0;
+    if (aba && aba.getLastRow() > 1) {
+      const n = aba.getLastRow() - 1;
+      const inv = aba.getRange(2, 1, n, 1).getValues(), cids = aba.getRange(2, 4, n, 1).getValues(), col = aba.getRange(2, 17, n, 1);
+      const atuais = col.getValues();
+      for (let i = 0; i < n; i++) {
+        const c = String(cids[i][0]);
+        if (ids[c] && String(inv[i][0]) === String(inventario)) { atuais[i][0] = atuais[i][0] ? atuais[i][0] + ';' + ids[c] : ids[c]; gravadas++; }
+      }
+      col.setNumberFormat('@').setValues(atuais);
+    }
+    return { ok: true, gravadas: gravadas, arquivos: Object.keys(ids).length, puladas: puladas };
+  } catch (e) { return { ok: false, erro: String(e.message || e) }; }
+  finally { if (lock) lock.releaseLock(); }
+}
+
+/** Depois das fotos: refaz o arquivo de carga (as fotos entram na ficha). */
+function concluirFotosInventario(token, inventario, total) {
+  const p = _prepararAcao_(token); if (p.erroPadrao) return p.erroPadrao;
+  try {
+    _gravarCache_(p.ss);
+    _logAcao_(p.ss, p.sessao.email, 'Importar inventário (fotos)', inventario, 'OK', total + ' foto(s) gravada(s) na pasta "' + CONFIG.NOME_PASTA_FOTOS + '"');
+    return { ok: true };
+  } catch (e) { return { ok: false, erro: String(e.message || e) }; }
+}
+
+/** Foto de uma coleta: só arquivos da pasta de fotos do inventário, só para quem está logado. */
+function fotoInventario(token, id) {
+  const sessao = _sessao_(token);
+  if (!sessao) return { expirado: true };
+  try {
+    id = String(id || '').replace(/[^\w-]/g, '');
+    const raiz = _pastaFotos_(false); if (!raiz || !id) return { ok: false, erro: 'Foto indisponível.' };
+    const f = DriveApp.getFileById(id);
+    const pais = f.getParents(); let ok = false;
+    while (pais.hasNext() && !ok) { const p1 = pais.next(); if (p1.getId() === raiz.getId()) ok = true; else { const avos = p1.getParents(); while (avos.hasNext()) if (avos.next().getId() === raiz.getId()) ok = true; } }
+    if (!ok) return { ok: false, erro: 'Foto fora da pasta do inventário.' };
+    const b = f.getBlob();
+    return { ok: true, tipo: b.getContentType(), base64: Utilities.base64Encode(b.getBytes()) };
+  } catch (e) { return { ok: false, erro: 'Foto indisponível: ' + (e && e.message ? e.message : e) }; }
+}
+
+/** Administrador: grava a correspondência local do inventário → localidade(s) do SIPAC. linhas = [[local, codigos, origem, confianca, obs]] */
+function salvarLocaisInventario(token, linhas) {
+  const p = _prepararAcao_(token); if (p.erroPadrao) return p.erroPadrao;
+  let lock;
+  try {
+    if (!Array.isArray(linhas) || linhas.some(l => !Array.isArray(l) || l.length !== 5 || !String(l[0]).trim())) return { ok: false, erro: 'Correspondência fora do formato esperado.' };
+    lock = _travar_();
+    const aba = _garantirAba_(p.ss, CONFIG.ABA_INV_LOC, COLS_INV_LOC);
+    if (aba.getLastRow() > 1) aba.getRange(2, 1, aba.getLastRow() - 1, aba.getLastColumn()).clearContent();
+    const quando = _agoraTxt_();
+    if (linhas.length) aba.getRange(2, 1, linhas.length, COLS_INV_LOC.length).setNumberFormat('@')
+      .setValues(linhas.map(l => l.map(v => String(v || '').substring(0, 500)).concat([quando, p.sessao.email])));
+    _logAcao_(p.ss, p.sessao.email, 'Configurar locais do inventário', '', 'OK', linhas.length + ' local(is)');
+    return { ok: true, linhas: linhas.length };
+  } catch (e) { return { ok: false, erro: String(e.message || e) }; }
+  finally { if (lock) lock.releaseLock(); }
 }
 
 /* ------------------------------------------------------------ */
@@ -1249,13 +1447,13 @@ function baixarArquivoLink(token, url) {
     url = String(url || '').trim();
     if (!/^https:\/\//i.test(url)) return { ok: false, erro: 'Cole um link completo (https://…).' };
     const host = (url.match(/^https:\/\/([^\/?#]+)/i) || [])[1].toLowerCase();
-    const LIMITE = 25 * 1024 * 1024;
+    const LIMITE = 45 * 1024 * 1024, DIRETO = 8 * 1024 * 1024;   // acima de DIRETO vai para um arquivo temporário lido em partes
     let blob, nome = '';
     if (/(^|\.)(drive|docs)\.google\.com$/.test(host)) {
       const id = (url.match(/\/d\/([\w-]{20,})/) || url.match(/[?&]id=([\w-]{20,})/) || [])[1];
       if (!id) return { ok: false, erro: 'Não achei o ID do arquivo no link do Drive.' };
       const f = DriveApp.getFileById(id);
-      if (f.getSize() > LIMITE) return { ok: false, erro: 'Arquivo grande demais (' + Math.round(f.getSize() / 1048576) + ' MB). Use o .csv compactado (.gz).' };
+      if (f.getSize() > LIMITE) return { ok: false, erro: 'Arquivo grande demais (' + Math.round(f.getSize() / 1048576) + ' MB).' };
       blob = f.getBlob(); nome = f.getName();
     } else if (/(^|\.)dropbox\.com$|(^|\.)dropboxusercontent\.com$/.test(host)) {
       let u = url;
@@ -1271,8 +1469,13 @@ function baixarArquivoLink(token, url) {
     }
     const bytes = blob.getBytes();
     if (!bytes.length) return { ok: false, erro: 'O arquivo do link veio vazio.' };
-    if (bytes.length > LIMITE) return { ok: false, erro: 'Arquivo grande demais (' + Math.round(bytes.length / 1048576) + ' MB). Use o .csv compactado (.gz).' };
+    if (bytes.length > LIMITE) return { ok: false, erro: 'Arquivo grande demais (' + Math.round(bytes.length / 1048576) + ' MB).' };
     _logAcao_(SpreadsheetApp.openById(CONFIG.ID_BASE), sessao.email, 'Relatório por link', nome, 'OK', bytes.length + ' bytes • ' + host);
+    if (bytes.length > DIRETO) {
+      const pasta = CONFIG.ID_PASTA ? DriveApp.getFolderById(CONFIG.ID_PASTA) : DriveApp.getRootFolder();
+      const tmp = pasta.createFile(Utilities.newBlob(bytes, 'application/octet-stream', 'temp_link_' + Date.now() + '.bin'));
+      return { ok: true, nome: nome || 'arquivo', tamanho: bytes.length, temp: tmp.getId() };
+    }
     return { ok: true, nome: nome || 'arquivo', tamanho: bytes.length, base64: Utilities.base64Encode(bytes) };
   } catch (e) {
     return { ok: false, erro: 'Falha ao baixar o link: ' + (e && e.message ? e.message : e) };
@@ -1315,6 +1518,24 @@ function publicarManualPorLink(token, url) {
     return { ok: true, nome: NOME_MANUAL, tamanho: bytes.length, url: novo.getUrl() };
   } catch (e) { return { ok: false, erro: 'Falha ao publicar o manual: ' + (e && e.message ? e.message : e) }; }
   finally { if (lock) lock.releaseLock(); }
+}
+
+/** Lê uma parte de um arquivo temporário criado por baixarArquivoLink (arquivos grandes). */
+function lerParteTemp(token, id, inicio, tamanho) {
+  const sessao = _sessao_(token);
+  if (!sessao) return { expirado: true };
+  if (!sessao.admin) return { ok: false, erro: 'Somente o administrador executa esta ação.' };
+  try {
+    const f = DriveApp.getFileById(String(id || ''));
+    if (!/^temp_link_\d+\.bin$/.test(f.getName())) return { ok: false, erro: 'Arquivo temporário inválido.' };
+    const b = f.getBlob().getBytes(); inicio = Math.max(0, Number(inicio) || 0); tamanho = Math.min(6 * 1024 * 1024, Number(tamanho) || 0);
+    return { ok: true, total: b.length, base64: Utilities.base64Encode(b.slice(inicio, inicio + tamanho)) };
+  } catch (e) { return { ok: false, erro: String(e.message || e) }; }
+}
+function apagarTemp(token, id) {
+  const sessao = _sessao_(token);
+  if (!sessao || !sessao.admin) return { ok: false };
+  try { const f = DriveApp.getFileById(String(id || '')); if (/^temp_link_\d+\.bin$/.test(f.getName())) f.setTrashed(true); return { ok: true }; } catch (e) { return { ok: false }; }
 }
 
 function _letraColuna_(n) {
