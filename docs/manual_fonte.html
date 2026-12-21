@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Manual — Atualização da base do Patrimônio pelo SIPAC</title>
+<style>
+  @page { size: A4; margin: 16mm 15mm 18mm 15mm; }
+  :root { --azul:#0B2C5C; --azul-fundo:#071E40; --amarelo:#F2B705; --tinta:#14213A; --suave:#5A6883; --borda:#D9DFEA; --papel:#F2F4F8; --verm:#B3261E; }
+  * { box-sizing: border-box; }
+  body { font-family: "Segoe UI", Roboto, "DejaVu Sans", Arial, sans-serif; color: var(--tinta); font-size: 11pt; line-height: 1.45; margin: 0; }
+  .capa { background: var(--azul-fundo); color: #fff; border-radius: 10px; padding: 22px 26px; border-bottom: 6px solid var(--amarelo); margin-bottom: 16px; }
+  .marca { display:inline-block; border:2px solid #fff; border-radius:6px; padding:2px 10px 4px; text-align:center; margin-bottom:10px; background:#fff; color:var(--azul); }
+  .marca small { display:block; font-size:7pt; letter-spacing:2px; font-weight:700; border-bottom:1px solid var(--azul); }
+  .marca b { font-size:15pt; letter-spacing:2px; }
+  .capa h1 { margin: 0 0 4px; font-size: 20pt; }
+  .capa p { margin: 0; color: #DCE4F2; }
+  h2 { color: var(--azul); font-size: 15pt; margin: 22px 0 8px; padding-bottom: 4px; border-bottom: 3px solid var(--amarelo); page-break-after: avoid; }
+  h3 { color: var(--azul); font-size: 12pt; margin: 16px 0 6px; page-break-after: avoid; }
+  p { margin: 6px 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 9.5pt; margin: 8px 0; }
+  th { background: var(--azul); color: #fff; text-align: left; padding: 6px 8px; }
+  td { border-bottom: 1px solid var(--borda); padding: 6px 8px; vertical-align: top; }
+  tr:nth-child(even) td { background: #F7F9FC; }
+  ol.passos { padding-left: 22px; margin: 6px 0; }
+  ol.passos li { margin: 4px 0; }
+  .num { display:inline-block; min-width:18px; height:18px; border-radius:9px; background:#DC1E1E; color:#fff; font-weight:700; font-size:8.5pt; text-align:center; line-height:18px; padding:0 4px; margin-right:3px; vertical-align:1px; }
+  figure { margin: 8px 0 12px; page-break-inside: avoid; }
+  figure img { width: 100%; border: 1px solid var(--borda); border-radius: 6px; display:block; }
+  figure.meia img { width: 72%; margin: 0 auto; }
+  figcaption { font-size: 8.5pt; color: var(--suave); margin-top: 4px; text-align: center; }
+  .aviso { border-left: 5px solid var(--amarelo); background: #FFFBEA; padding: 8px 12px; border-radius: 6px; margin: 8px 0; font-size: 10pt; page-break-inside: avoid; }
+  .atencao { border-left: 5px solid var(--verm); background: #FDF1F0; padding: 8px 12px; border-radius: 6px; margin: 8px 0; font-size: 10pt; page-break-inside: avoid; }
+  .bloco { }
+  .quebra { page-break-before: always; }
+  code { background: var(--papel); padding: 1px 5px; border-radius: 4px; font-size: 9.5pt; }
+  .sumario td:first-child { font-weight: 700; color: var(--azul); white-space: nowrap; }
+</style>
+</head>
+<body>
+
+<div class="capa">
+  <div class="marca"><small>BRASIL</small><b>PRF·16</b></div>
+  <h1>Manual de atualização da base do Patrimônio</h1>
+  <p>Como gerar no SIPAC os 3 relatórios e importá-los no sistema Patrimônio — 16ª SPRF/CE</p>
+  <p style="margin-top:8px; font-size:9.5pt">Versão de 21/12/2026 • NULOG-CE</p>
+</div>
+
+<h2>1. Visão geral</h2>
+<p>O sistema Patrimônio é alimentado por <b>3 relatórios do SIPAC</b>. Eles são gerados no SIPAC e importados na tela <b>Atualizar</b> do sistema, nesta ordem:</p>
+<table>
+  <tr><th>#</th><th>Relatório</th><th>Onde fica no SIPAC</th><th>O que sai</th><th>Quando atualizar</th></tr>
+  <tr><td>1</td><td><b>Hierarquia Orçamentária de Unidades</b></td><td>Portal Admin. › Outros › Consultas › Unidades Organizacionais/Orçamentárias</td><td>Página na tela (copiar e colar)</td><td>Quando mudar a estrutura ou a chefia de alguma unidade</td></tr>
+  <tr><td>2</td><td><b>Localidades</b> e responsáveis</td><td>Patrimônio › Cadastros › Localidade › Listar/Alterar</td><td>Arquivo <b>.xls</b> (~45 KB), em segundos</td><td>A cada atualização</td></tr>
+  <tr><td>3</td><td><b>Consulta Geral de Bens</b> (principal)</td><td>Patrimônio › Consultas › Consulta Geral</td><td>Arquivo <b>.csv</b> (~10 MB), leva <b>~4 minutos</b></td><td>A cada atualização</td></tr>
+</table>
+<div class="aviso">Numa atualização de rotina bastam os relatórios <b>2 e 3</b>. O relatório 1 só é necessário quando houver mudança de unidades ou de chefias.</div>
+
+<h3>Antes de começar</h3>
+<ol class="passos">
+  <li>Use o <b>Google Chrome</b>. Entre no SIPAC em <code>https://sipac.prf.gov.br/sipac/</code> com o seu usuário e senha do SIPAC.</li>
+  <li>Confira, no topo da tela, se a unidade é <b>SUPERINTENDENCIA NO CEARA/CE (10.16)</b> (marcação <span class="num">1</span> da figura 9). Se aparecer outra unidade, clique no ícone colorido ao lado do nome da unidade e troque para a 10.16.</li>
+  <li>No sistema Patrimônio, a tela <b>Atualizar</b> só aparece para quem tem o perfil <b>Administrador</b>.</li>
+  <li>A sessão do SIPAC expira depois de um tempo sem uso. Se cair, entre de novo e refaça o relatório.</li>
+</ol>
+
+<!-- ====================================================== -->
+<h2 class="quebra">2. Relatório 1 — Hierarquia Orçamentária de Unidades</h2>
+<p>Traz todas as unidades da 16ª SPRF, com o código e o responsável (chefe) de cada uma. Use sempre a hierarquia <b>Orçamentária</b>: a Organizacional não traz o Almoxarifado, o GMR, a Unidade de Recolhimento de Bens para Baixa e a Unidade de Apuração.</p>
+
+<div class="bloco">
+<h3>2.1 Abrir o relatório</h3>
+<ol class="passos">
+  <li><span class="num">1</span> No topo, clique em <b>Portal Admin.</b></li>
+  <li><span class="num">2</span> No menu, clique em <b>Outros</b> e <span class="num">3</span> passe o mouse em <b>Consultas</b>.</li>
+  <li><span class="num">4</span> Clique em <b>Unidades Organizacionais/Orçamentárias</b>.</li>
+</ol>
+<p style="font-size:9.5pt; color:var(--suave)">Atalho: abrir direto <code>https://sipac.prf.gov.br/sipac/relUnidadesHierarquia.do</code> (com o SIPAC já aberto).</p>
+<figure><img src="anot/08_hier_menu.jpg"><figcaption>Figura 1 — Portal Admin. › Outros › Consultas › Unidades Organizacionais/Orçamentárias</figcaption></figure>
+</div>
+
+<div class="bloco">
+<h3>2.2 Preencher e gerar</h3>
+<ol class="passos">
+  <li><span class="num">1</span> <b>Unidade Raiz</b>: escolha na lista <b>SUPERINTENDENCIA NO CEARA/CE (10.16)</b>. O campo de código ao lado pode continuar mostrando outro número; não precisa mexer nele.</li>
+  <li><span class="num">2</span> Marque <b>Listar responsáveis pelas unidades</b>.</li>
+  <li><span class="num">3</span> Em "Considerar por", escolha <b>Hierarquia Orçamentária</b>.</li>
+  <li><span class="num">4</span> Clique em <b>Gerar Relatório</b>.</li>
+</ol>
+<figure><img src="anot/09_hier_form.jpg"><figcaption>Figura 2 — Unidade raiz 10.16, responsáveis e hierarquia orçamentária</figcaption></figure>
+</div>
+
+<div class="bloco">
+<h3>2.3 Copiar o resultado</h3>
+<p>O relatório abre na tela (não baixa arquivo). Clique em qualquer lugar da página, aperte <b>Ctrl+A</b> (selecionar tudo) e depois <b>Ctrl+C</b> (copiar).</p>
+<figure class="meia"><img src="anot/10_hier_resultado.jpg"><figcaption>Figura 3 — Resultado: "HIERARQUIA ORÇAMENTÁRIA DE UNIDADES", com código, nome e responsável</figcaption></figure>
+</div>
+
+<div class="bloco">
+<h3>2.4 Importar no sistema</h3>
+<ol class="passos">
+  <li>No sistema Patrimônio, abra <b>Atualizar</b>, cartão <b>1. Estrutura de unidades</b>.</li>
+  <li><span class="num">1</span> Clique no quadro de texto e cole com <b>Ctrl+V</b>.</li>
+  <li><span class="num">2</span> Clique em <b>Ler e conferir</b>. Confira o resumo: devem aparecer cerca de <b>46 unidades</b> e a indicação "(hierarquia Orçamentária)". As unidades novas ou que saíram aparecem listadas.</li>
+  <li><span class="num">3</span> Se estiver tudo certo, clique em <b>Gravar unidades</b>.</li>
+</ol>
+<div class="atencao">Se aparecer o aviso <b>"use a Hierarquia Orçamentária"</b>, o relatório foi gerado na hierarquia Organizacional. Volte ao passo 2.2 e gere de novo.</div>
+<figure><img src="anot/a2_unidades.jpg"><figcaption>Figura 4 — Texto colado, conferência e gravação das unidades</figcaption></figure>
+</div>
+
+<!-- ====================================================== -->
+<h2 class="quebra">3. Relatório 2 — Localidades e responsáveis</h2>
+<p>Traz todas as localidades ativas, a unidade a que cada uma pertence e o responsável pela carga.</p>
+
+<div class="bloco">
+<h3>3.1 Entrar no módulo Patrimônio</h3>
+<ol class="passos">
+  <li>No topo do SIPAC, clique em <b>Módulos</b> e depois em <b>Patrimônio Móvel</b>.</li>
+</ol>
+<figure class="meia"><img src="anot/01_modulos.jpg"><figcaption>Figura 5 — Módulos do SIPAC › Patrimônio Móvel</figcaption></figure>
+</div>
+
+<div class="bloco">
+<h3>3.2 Abrir a lista de localidades</h3>
+<ol class="passos">
+  <li><span class="num">1</span> Clique na aba <b>Cadastros</b>.</li>
+  <li><span class="num">2</span> Desça a lista até <b>Localidade</b> e clique em <b>Listar/Alterar</b>.</li>
+</ol>
+<figure><img src="anot/06_loc_menu.jpg"><figcaption>Figura 6 — Cadastros › Localidade › Listar/Alterar</figcaption></figure>
+</div>
+
+<div class="bloco">
+<h3>3.3 Preencher e baixar</h3>
+<ol class="passos">
+  <li><span class="num">1</span> Marque somente <b>Apenas Ativas</b>. Deixe "Localidades com Divergência de Responsabilidade" <b>desmarcado</b>.</li>
+  <li><span class="num">2</span> Em Formato Saída, escolha <b>Planilha</b>.</li>
+  <li><span class="num">3</span> Clique em <b>Buscar</b>. O Chrome baixa um arquivo <b>.xls</b> (cerca de 45 KB) para a pasta <b>Downloads</b>.</li>
+</ol>
+<figure class="meia"><img src="anot/07_loc_form.jpg"><figcaption>Figura 7 — Apenas Ativas, Planilha, Buscar</figcaption></figure>
+</div>
+
+<div class="bloco">
+<h3>3.4 Importar no sistema</h3>
+<ol class="passos">
+  <li>Em <b>Atualizar</b>, cartão <b>2. Localidades e responsáveis</b>.</li>
+  <li><span class="num">1</span> Clique em <b>Escolher arquivo</b>, selecione o .xls baixado e clique em <b>Ler e conferir</b>. Devem aparecer cerca de <b>180 localidades</b>, com as novas, as que saíram e as que trocaram de responsável.</li>
+  <li><span class="num">2</span> Clique em <b>Gravar localidades</b>.</li>
+</ol>
+<figure><img src="anot/a3_localidades.jpg"><figcaption>Figura 8 — Arquivo .xls lido e conferido</figcaption></figure>
+</div>
+
+<!-- ====================================================== -->
+<h2 class="quebra">4. Relatório 3 — Consulta Geral de Bens (principal)</h2>
+<p>É a lista de todos os bens sob a 16ª SPRF, com localidade, responsável, detentor, valores e descrição. O SIPAC leva cerca de <b>4 minutos</b> para gerar. Não feche a aba nem clique de novo enquanto isso.</p>
+
+<div class="bloco">
+<h3>4.1 Abrir a Consulta Geral</h3>
+<ol class="passos">
+  <li>Entre no módulo <b>Patrimônio Móvel</b> (Figura 5).</li>
+  <li><span class="num">1</span> Confira a unidade no topo: <b>SUPERINTENDENCIA NO CEARA/CE (10.16)</b>.</li>
+  <li><span class="num">2</span> Clique na aba <b>Consultas</b> e <span class="num">3</span> em <b>Consulta Geral</b>.</li>
+</ol>
+<figure><img src="anot/02_consultas.jpg"><figcaption>Figura 9 — Consultas › Consulta Geral</figcaption></figure>
+</div>
+
+<div class="bloco">
+<h3>4.2 Localização do bem</h3>
+<p>Não marque nada em "Informações Relativas ao Bem". Clique no <b>+</b> verde de <b>Informações Relativas à Localização do Bem</b> para abrir a seção.</p>
+<ol class="passos">
+  <li><span class="num">1</span> Marque <b>Unidade Responsável</b> e digite <b>SUPERINTENDENCIA NO CEAR</b> devagar. Espere a lista aparecer.</li>
+  <li><span class="num">2</span> Clique na opção <b>SUPERINTENDENCIA NO CEARA/CE (10.16)</b>. É preciso clicar na opção da lista: só digitar o nome não basta.</li>
+</ol>
+<figure><img src="anot/03_cg_unidade_auto.jpg"><figcaption>Figura 10 — Escolher a unidade na lista que aparece</figcaption></figure>
+<ol class="passos" start="3">
+  <li>Confira se a unidade ficou preenchida <span class="num">1</span> e marque <span class="num">2</span> <b>Incluir Unidades Vinculadas à Unidade Responsável</b>.</li>
+</ol>
+<figure><img src="anot/04_cg_localizacao.jpg"><figcaption>Figura 11 — Unidade 10.16 com as unidades vinculadas</figcaption></figure>
+</div>
+
+<div class="bloco">
+<h3>4.3 Outras informações, ordem e formato</h3>
+<ol class="passos">
+  <li><span class="num">1</span> Em <b>Outras Informações</b>, marque <b>Sem Bens Alienados</b>.</li>
+  <li><span class="num">2</span> Ordenar por: <b>Nº Tombamento</b>.</li>
+  <li><span class="num">3</span> Agrupar por: <b>Unidade Responsável</b> (já vem marcado).</li>
+  <li><span class="num">4</span> Formato de Saída: <b>Planilha</b>.</li>
+  <li><span class="num">5</span> Clique em <b>Buscar</b> e aguarde cerca de 4 minutos. O Chrome baixa um arquivo <b>.csv</b> de cerca de 10 MB.</li>
+</ol>
+<div class="atencao"><b>Não</b> use o filtro "Unidade Gestora de Tombamento". Ele deixa de fora cerca de 8 mil bens tombados pela Sede, pela PRF e por outras superintendências, e traz bens alienados.</div>
+<figure><img src="anot/05_cg_outras.jpg"><figcaption>Figura 12 — Sem Bens Alienados, Nº Tombamento, Unidade Responsável, Planilha, Buscar</figcaption></figure>
+</div>
+
+<div class="bloco">
+<h3>4.4 Importar no sistema</h3>
+<ol class="passos">
+  <li>Em <b>Atualizar</b>, cartão <b>3. Bens — Consulta Geral</b>.</li>
+  <li><span class="num">1</span> Clique em <b>Escolher arquivo</b>, selecione o .csv e clique em <b>Ler e conferir</b>. A leitura leva alguns segundos. O resumo mostra o total de bens (hoje cerca de 13,7 mil), os novos, os que saíram e os que tiveram alteração.</li>
+  <li><span class="num">2</span> Confira os números e clique em <b>Gravar na base</b>. Os bens são enviados em lotes; espere a mensagem de conclusão sem fechar a página.</li>
+</ol>
+<figure><img src="anot/a4_bens.jpg"><figcaption>Figura 13 — Consulta Geral lida e conferida</figcaption></figure>
+<div class="aviso">Se a quantidade de bens cair muito em relação à importação anterior (por exemplo, de 13,7 mil para 5 mil), <b>não grave</b>. Algum filtro ficou errado; refaça a Consulta Geral conferindo as figuras 10 a 12.</div>
+</div>
+
+<!-- ====================================================== -->
+<h2 class="quebra">5. Problemas comuns</h2>
+<table>
+  <tr><th style="width:38%">O que aconteceu</th><th>O que fazer</th></tr>
+  <tr><td>A lista da unidade não aparece ao digitar (Consulta Geral)</td><td>Apague e digite de novo, mais devagar, e espere alguns segundos. Confira se a sessão do SIPAC não caiu.</td></tr>
+  <tr><td>Hierarquia com o aviso "use a Hierarquia Orçamentária"</td><td>Gere de novo marcando <b>Hierarquia Orçamentária</b> (figura 2).</td></tr>
+  <tr><td>A Consulta Geral demora ou volta para a tela de login</td><td>A geração leva ~4 minutos. Se a sessão expirou, entre de novo no SIPAC e refaça o filtro.</td></tr>
+  <tr><td>Número de bens muito diferente do normal</td><td>Não grave. Confira a unidade 10.16, as vinculadas, "Sem Bens Alienados" e o formato Planilha.</td></tr>
+  <tr><td>Arquivo .xls não é aceito</td><td>Confira se veio do relatório de Localidades em formato <b>Planilha</b> (não Tela nem Impressão).</td></tr>
+  <tr><td>A unidade no topo do SIPAC não é a 10.16</td><td>Clique no ícone ao lado do nome da unidade e troque para SUPERINTENDENCIA NO CEARA/CE (10.16).</td></tr>
+  <tr><td>Não vejo a tela Atualizar no sistema</td><td>Ela é só para o perfil Administrador. Peça o perfil ao NULOG-CE.</td></tr>
+</table>
+
+<h2>6. Onde encontrar este manual</h2>
+<p>Na tela <b>Atualizar</b> do sistema Patrimônio, no botão <b>📄 Manual passo a passo (PDF)</b>.</p>
+<figure><img src="anot/a1_atualizar.jpg"><figcaption>Figura 14 — Botão do manual na tela Atualizar</figcaption></figure>
+<div class="aviso">Os relatórios trazem dados de servidores e de material controlado. Não envie os arquivos baixados por e-mail ou WhatsApp. Depois de importar, apague-os da pasta Downloads.</div>
+
+</body>
+</html>

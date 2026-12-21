@@ -19,7 +19,7 @@
  */
 
 /** Versão deste arquivo — o versionar.sh mantém igual à da interface. */
-const CODIGO_VERSAO = '1.4.2';
+const CODIGO_VERSAO = '1.4.3';
 
 const _PROPS_ = PropertiesService.getScriptProperties();
 
@@ -1277,6 +1277,44 @@ function baixarArquivoLink(token, url) {
   } catch (e) {
     return { ok: false, erro: 'Falha ao baixar o link: ' + (e && e.message ? e.message : e) };
   }
+}
+
+/* ---------- Manual da atualização (PDF guardado na pasta do sistema, privado) ---------- */
+const NOME_MANUAL = 'Manual - Atualização da base pelo SIPAC.pdf';
+
+/** Usuário logado: devolve o manual em PDF (base64). */
+function obterManual(token) {
+  const sessao = _sessao_(token);
+  if (!sessao) return { expirado: true };
+  try {
+    const id = _PROPS_.getProperty('ID_MANUAL');
+    if (!id) return { ok: false, erro: 'O manual ainda não foi publicado no sistema.' };
+    const f = DriveApp.getFileById(id);
+    _registrar_(sessao.email, 'Abriu o manual', f.getName(), 'OK', '');
+    return { ok: true, nome: f.getName(), url: f.getUrl(), atualizado: Utilities.formatDate(f.getLastUpdated(), CONFIG.FUSO, 'dd/MM/yyyy HH:mm'),
+      base64: Utilities.base64Encode(f.getBlob().getBytes()) };
+  } catch (e) { return { ok: false, erro: 'Não consegui abrir o manual: ' + (e && e.message ? e.message : e) }; }
+}
+
+/** Administrador: publica (ou troca) o manual a partir de um link do Dropbox ou do Google Drive. */
+function publicarManualPorLink(token, url) {
+  const p = _prepararAcao_(token); if (p.erroPadrao) return p.erroPadrao;
+  let lock;
+  try {
+    const r = baixarArquivoLink(token, url);
+    if (!r || !r.ok) return r || { ok: false, erro: 'Falha ao baixar o link.' };
+    const bytes = Utilities.base64Decode(r.base64);
+    if (!(bytes.length > 4 && bytes[0] === 37 && bytes[1] === 80 && bytes[2] === 68 && bytes[3] === 70)) return { ok: false, erro: 'O arquivo do link não é um PDF.' };
+    if (!CONFIG.ID_PASTA) return { ok: false, erro: 'Pasta do sistema (ID_PASTA) não configurada.' };
+    lock = _travar_();
+    const novo = DriveApp.getFolderById(CONFIG.ID_PASTA).createFile(Utilities.newBlob(bytes, 'application/pdf', NOME_MANUAL));
+    const antigo = _PROPS_.getProperty('ID_MANUAL');
+    _PROPS_.setProperty('ID_MANUAL', novo.getId());
+    if (antigo && antigo !== novo.getId()) { try { DriveApp.getFileById(antigo).setTrashed(true); } catch (e) {} }
+    _logAcao_(p.ss, p.sessao.email, 'Publicou o manual', r.nome || NOME_MANUAL, 'OK', bytes.length + ' bytes');
+    return { ok: true, nome: NOME_MANUAL, tamanho: bytes.length, url: novo.getUrl() };
+  } catch (e) { return { ok: false, erro: 'Falha ao publicar o manual: ' + (e && e.message ? e.message : e) }; }
+  finally { if (lock) lock.releaseLock(); }
 }
 
 function _letraColuna_(n) {
